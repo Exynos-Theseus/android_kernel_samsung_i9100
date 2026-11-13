@@ -515,6 +515,30 @@ static int mmc_blk_ioctl_copy_to_user(struct mmc_ioc_cmd __user *ic_ptr,
 	return 0;
 }
 
+/*
+ * Commands that may erase or otherwise rewrite the FTL of a no-erase card.
+ * CMD32/33 (SD erase range), CMD35/36 (eMMC erase group range), CMD38 (erase,
+ * trim, discard, secure variants), CMD6 SWITCH to SANITIZE_START, CMD56
+ * (GEN_CMD) and CMD60-63 (reserved for the manufacturer, undocumented).
+ */
+static bool theseus_ioctl_cmd_forbidden(const struct mmc_command *cmd)
+{
+	switch (cmd->opcode) {
+	case SD_ERASE_WR_BLK_START:
+	case SD_ERASE_WR_BLK_END:
+	case MMC_ERASE_GROUP_START:
+	case MMC_ERASE_GROUP_END:
+	case MMC_ERASE:
+	case MMC_GEN_CMD:
+	case 60 ... 63:
+		return true;
+	case MMC_SWITCH:
+		return MMC_EXTRACT_INDEX_FROM_ARG(cmd->arg) == EXT_CSD_SANITIZE_START;
+	default:
+		return false;
+	}
+}
+
 static int __mmc_blk_ioctl_cmd(struct mmc_card *card, struct mmc_blk_data *md,
 			       struct mmc_blk_ioc_data **idatas, int i)
 {
@@ -555,6 +579,18 @@ static int __mmc_blk_ioctl_cmd(struct mmc_card *card, struct mmc_blk_data *md,
 	cmd.opcode = idata->ic.opcode;
 	cmd.arg = idata->ic.arg;
 	cmd.flags = idata->ic.flags;
+
+	/*
+	 * MMC_IOC_CMD, MMC_IOC_MULTI_CMD and RPMB bypass the block layer
+	 * limits, so refuse erase-class, sanitize and manufacturer-specific
+	 * commands for a no-erase card here.
+	 */
+	if (mmc_card_theseus_no_erase(card) &&
+	    theseus_ioctl_cmd_forbidden(&cmd)) {
+		pr_warn_ratelimited("%s: theseus: refusing ioctl CMD%u arg 0x%08x\n",
+				    mmc_hostname(card->host), cmd.opcode, cmd.arg);
+		return -EPERM;
+	}
 
 	if (idata->buf_bytes) {
 		data.sg = &sg;
@@ -3270,6 +3306,12 @@ static int mmc_blk_probe(struct mmc_card *card)
 		return -ENODEV;
 
 	mmc_fixup_device(card, mmc_blk_fixups);
+
+	if (mmc_card_theseus_no_erase(card))
+		pr_info("theseus-mmc: erase/discard disabled on %s (MID 0x%02x PNM %s PRV 0x%02x, by %s)\n",
+			mmc_hostname(card->host), card->cid.manfid,
+			card->cid.prod_name, card->cid.prv,
+			card->host->theseus_no_erase ? "DT" : "CID quirk");
 
 	card->complete_wq = alloc_workqueue("mmc_complete",
 					WQ_MEM_RECLAIM | WQ_HIGHPRI, 0);

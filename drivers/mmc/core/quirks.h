@@ -130,6 +130,15 @@ static const struct mmc_fixup __maybe_unused mmc_blk_fixups[] = {
 		  MMC_QUIRK_SEC_ERASE_TRIM_BROKEN),
 
 	/*
+	 * The moviNAND firmware bug above is not limited to secure erase/trim
+	 * in all reports, and the affected firmware revision cannot be read
+	 * reliably on eMMC 4.41.  Disable every erase-class command on all
+	 * Samsung eMMC parts.
+	 */
+	MMC_FIXUP(CID_NAME_ANY, CID_MANFID_SAMSUNG, CID_OEMID_ANY, add_quirk_mmc,
+		  MMC_QUIRK_THESEUS_NO_ERASE),
+
+	/*
 	 *  On Some Kingston eMMCs, performing trim can result in
 	 *  unrecoverable data conrruption occasionally due to a firmware bug.
 	 */

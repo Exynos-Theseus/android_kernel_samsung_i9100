@@ -550,6 +550,11 @@ struct mmc_host *mmc_alloc_host(int extra, struct device *dev)
 
 	host->parent = dev;
 	host->class_dev.parent = dev;
+	/*
+	 * A host marked "theseus,no-erase" in DT never sends erase-class
+	 * commands to any card, whatever its CID says.
+	 */
+	host->theseus_no_erase = dev && device_property_read_bool(dev, "theseus,no-erase");
 	host->class_dev.class = &mmc_host_class;
 	device_initialize(&host->class_dev);
 	device_enable_async_suspend(&host->class_dev);

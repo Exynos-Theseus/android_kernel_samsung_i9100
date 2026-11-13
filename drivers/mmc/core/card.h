@@ -235,6 +235,15 @@ static inline void __maybe_unused remove_quirk_sd(struct mmc_card *card,
 		card->quirks &= ~data;
 }
 
+/*
+ * True when erase-class commands must never reach this card, either because
+ * of the CID quirk or because the host is marked "theseus,no-erase" in DT.
+ */
+static inline bool mmc_card_theseus_no_erase(const struct mmc_card *c)
+{
+	return (c->quirks & MMC_QUIRK_THESEUS_NO_ERASE) || c->host->theseus_no_erase;
+}
+
 static inline int mmc_card_lenient_fn0(const struct mmc_card *c)
 {
 	return c->quirks & MMC_QUIRK_LENIENT_FN0;
