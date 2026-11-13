@@ -232,6 +232,14 @@ properties:
     description:
       All eMMC HS400 modes are not supported.
 
+  theseus,no-erase:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description:
+      Never send erase, trim, discard, secure erase, secure trim or
+      sanitize commands to the card on this host, whatever the card
+      advertises. For soldered eMMC parts whose firmware can corrupt
+      its own data structures when it executes such a command.
+
   dsr:
     description:
       Value the card Driver Stage Register (DSR) should be programmed
