@@ -1492,6 +1492,8 @@ patternProperties:
     description: Three Five Corp
   "^thead,.*":
     description: T-Head Semiconductor Co., Ltd.
+  "^theseus,.*":
+    description: Exynos Theseus project
   "^thine,.*":
     description: THine Electronics, Inc.
   "^thingyjp,.*":
