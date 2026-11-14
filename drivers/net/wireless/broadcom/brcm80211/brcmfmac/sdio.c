@@ -2622,8 +2622,14 @@ static void brcmf_sdio_dpc(struct brcmf_sdio *bus)
 		}
 	}
 
-	/* Make sure backplane clock is on */
-	brcmf_sdio_bus_sleep(bus, false, true);
+	/* Make sure backplane clock is on.
+	 * Wait for the HT clock by polling (pendok = false): on the Galaxy
+	 * S II (BCM4330, OOB host-wake) the clock-available interrupt does
+	 * not arrive after the bus went idle, so a pending request was only
+	 * resolved by the next command and every other control frame timed
+	 * out (-110).
+	 */
+	brcmf_sdio_bus_sleep(bus, false, false);
 
 	/* Pending interrupt indicates new device status */
 	if (atomic_read(&bus->ipend) > 0) {
