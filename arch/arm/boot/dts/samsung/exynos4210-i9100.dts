@@ -417,6 +417,12 @@
 			       "1", "0", "0",
 			       "0", "0", "1";
 	};
+
+	/* ST K3G; it identifies itself as an L3G4200D (WHO_AM_I 0xd3) */
+	gyroscope@69 {
+		compatible = "st,l3g4200d-gyro";
+		reg = <0x69>;
+	};
 };
 
 &i2c_3 {
