@@ -168,16 +168,19 @@ static void max8997_haptic_enable(struct max8997_haptic *chip)
 			dev_err(chip->dev, "Failed to enable regulator\n");
 			goto out;
 		}
+		/* configure() writes chip->enabled into the motor enable bit */
+		chip->enabled = true;
 		max8997_haptic_configure(chip);
 		if (chip->mode == MAX8997_EXTERNAL_MODE) {
 			error = pwm_enable(chip->pwm);
 			if (error) {
 				dev_err(chip->dev, "Failed to enable PWM\n");
+				chip->enabled = false;
+				max8997_haptic_configure(chip);
 				regulator_disable(chip->regulator);
 				goto out;
 			}
 		}
-		chip->enabled = true;
 	}
 
 out:
