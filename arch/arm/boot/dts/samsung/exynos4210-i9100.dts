@@ -721,8 +721,6 @@
 	magnetometer@c {
 		compatible = "asahi-kasei,ak8975";
 		reg = <0x0c>;
-
-		gpios = <&gpx2 2 GPIO_ACTIVE_HIGH>;
 	};
 };
 
