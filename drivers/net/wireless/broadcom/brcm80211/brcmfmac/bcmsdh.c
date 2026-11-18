@@ -1206,6 +1206,7 @@ static int brcmf_ops_sdio_suspend(struct device *dev)
 		if (sdio_set_host_pm_flags(sdiodev->func1, sdio_flags))
 			brcmf_err("Failed to set pm_flags %x\n", sdio_flags);
 
+		sdiodev->suspend_frozen = true;
 	} else {
 		/* power will be cut so remove device, probe again in resume */
 		brcmf_sdiod_intr_unregister(sdiodev);
@@ -1214,6 +1215,7 @@ static int brcmf_ops_sdio_suspend(struct device *dev)
 		ret = brcmf_sdiod_remove(sdiodev);
 		if (ret)
 			brcmf_err("Failed to remove device on suspend\n");
+		sdiodev->suspend_removed = true;
 	}
 
 	return ret;
@@ -1225,20 +1227,28 @@ static int brcmf_ops_sdio_resume(struct device *dev)
 	struct brcmf_sdio_dev *sdiodev = bus_if->bus_priv.sdio;
 	struct sdio_func *func = container_of(dev, struct sdio_func, dev);
 	int ret = 0;
-	bool cap_power_off = !!(func->card->host->caps & MMC_CAP_POWER_OFF_CARD);
 
 	brcmf_dbg(SDIO, "Enter: F%d\n", func->num);
 	if (func->num != 2)
 		return 0;
 
-	if (!sdiodev->wowl_enabled && cap_power_off) {
+	/* Undo only what the function 1 suspend did.  Function 2 is suspended
+	 * before function 1, so when the system suspend is aborted in between
+	 * (an early wakeup event), function 2 is resumed although the device
+	 * was neither frozen nor removed: probing it again then requests the
+	 * out-of-band interrupt a second time (-EBUSY) and reloads the firmware
+	 * under the running driver.
+	 */
+	if (sdiodev->suspend_removed) {
+		sdiodev->suspend_removed = false;
 		/* bus was powered off and device removed, probe again */
 		ret = brcmf_sdiod_probe(sdiodev);
 		if (ret)
 			brcmf_err("Failed to probe device on resume\n");
 		else
 			brcmf_bus_allow_reset_work(bus_if);
-	} else {
+	} else if (sdiodev->suspend_frozen) {
+		sdiodev->suspend_frozen = false;
 		if (sdiodev->wowl_enabled && sdiodev->settings->bus.sdio.oob_irq_supported)
 			disable_irq_wake(sdiodev->settings->bus.sdio.oob_irq_nr);
 

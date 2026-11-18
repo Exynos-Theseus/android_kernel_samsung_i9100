@@ -188,6 +188,8 @@ struct brcmf_sdio_dev {
 	char nvram_name[BRCMF_FW_NAME_LEN];
 	char clm_name[BRCMF_FW_NAME_LEN];
 	bool wowl_enabled;
+	bool suspend_frozen;		/* function 1 suspend froze the bus */
+	bool suspend_removed;		/* function 1 suspend removed the device */
 	bool func1_power_manageable;
 	bool func2_power_manageable;
 	enum brcmf_sdiod_state state;
