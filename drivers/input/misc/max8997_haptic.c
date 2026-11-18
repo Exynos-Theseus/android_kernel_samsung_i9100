@@ -12,6 +12,7 @@
 #include <linux/slab.h>
 #include <linux/platform_device.h>
 #include <linux/err.h>
+#include <linux/of.h>
 #include <linux/pwm.h>
 #include <linux/input.h>
 #include <linux/mfd/max8997-private.h>
@@ -233,18 +234,63 @@ static void max8997_haptic_close(struct input_dev *dev)
 	max8997_haptic_disable(chip);
 }
 
+/*
+ * Device tree: a "maxim,max8997-haptic" child of the PMIC node.  Only the
+ * external (PWM) mode is described; the PWM and its period come from "pwms",
+ * the motor supply from "inmotor-supply".
+ */
+static int max8997_haptic_parse_dt(struct device *dev,
+				   struct max8997_haptic_platform_data *pdata)
+{
+	struct device_node *np = dev->of_node;
+	u32 div;
+
+	if (!np)
+		return -ENODEV;
+
+	pdata->mode = MAX8997_EXTERNAL_MODE;
+	pdata->type = of_property_read_bool(np, "maxim,lra-motor") ?
+		      MAX8997_HAPTIC_LRA : MAX8997_HAPTIC_ERM;
+
+	if (of_property_read_u32(np, "maxim,pwm-divisor", &div))
+		div = 128;
+	switch (div) {
+	case 32:
+		pdata->pwm_divisor = MAX8997_PWM_DIVISOR_32;
+		break;
+	case 64:
+		pdata->pwm_divisor = MAX8997_PWM_DIVISOR_64;
+		break;
+	case 128:
+		pdata->pwm_divisor = MAX8997_PWM_DIVISOR_128;
+		break;
+	case 256:
+		pdata->pwm_divisor = MAX8997_PWM_DIVISOR_256;
+		break;
+	default:
+		dev_err(dev, "invalid maxim,pwm-divisor %u\n", div);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 static int max8997_haptic_probe(struct platform_device *pdev)
 {
 	struct max8997_dev *iodev = dev_get_drvdata(pdev->dev.parent);
 	const struct max8997_platform_data *pdata =
 					dev_get_platdata(iodev->dev);
 	const struct max8997_haptic_platform_data *haptic_pdata = NULL;
+	struct max8997_haptic_platform_data dt_pdata = { };
 	struct max8997_haptic *chip;
 	struct input_dev *input_dev;
 	int error;
 
 	if (pdata)
 		haptic_pdata = pdata->haptic_pdata;
+
+	if (!haptic_pdata && !max8997_haptic_parse_dt(&pdev->dev, &dt_pdata))
+		haptic_pdata = &dt_pdata;
 
 	if (!haptic_pdata) {
 		dev_err(&pdev->dev, "no haptic platform data\n");
@@ -294,6 +340,8 @@ static int max8997_haptic_probe(struct platform_device *pdev)
 		 * the atomic PWM API.
 		 */
 		pwm_apply_args(chip->pwm);
+		if (!chip->pwm_period)
+			chip->pwm_period = pwm_get_period(chip->pwm);
 		break;
 
 	default:
