@@ -338,6 +338,12 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 		ifp->drvr->feat_flags |= BIT(BRCMF_FEAT_SCAN_RANDOM_MAC);
 
 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_FWSUP, "sup_wpa");
+	/* The BCM4330 firmware has "sup_wpa", but never reports the port as
+	 * authorized after an offloaded WPA2-PSK handshake, so the connection
+	 * times out.  Leave the 4-way handshake to the host supplicant.
+	 */
+	if (drvr->bus_if->chip == BRCM_CC_4330_CHIP_ID)
+		ifp->drvr->feat_flags &= ~BIT(BRCMF_FEAT_FWSUP);
 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_SCAN_V2, "scan_ver");
 
 	brcmf_feat_wlc_version_overrides(drvr);
