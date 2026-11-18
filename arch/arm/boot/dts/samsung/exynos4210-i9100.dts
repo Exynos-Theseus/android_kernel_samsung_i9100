@@ -772,12 +772,20 @@
 		samsung,pin-val = <0>;
 	};
 
+	/*
+	 * The BCM4330 enable and reset lines keep their level while the SoC
+	 * sleeps.  Without a power-down setting these banks presumably drive
+	 * them low (their reset value, not checked against the manual), which
+	 * would reset the chip during system suspend.
+	 */
 	bt_en: bt-en-pins {
 		samsung,pins = "gpl0-4";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-drv = <EXYNOS4_PIN_DRV_LV4>;
 		samsung,pin-val = <0>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 	};
 
 	bt_res: bt-res-pins {
@@ -786,6 +794,15 @@
 		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
 		samsung,pin-drv = <EXYNOS4_PIN_DRV_LV4>;
 		samsung,pin-val = <0>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
+	};
+
+	/* Wi-Fi reset (wlan_pwrseq): only the sleep state, a GPIO drives it */
+	wlan_reset: wlan-reset-pins {
+		samsung,pins = "gpl1-2";
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 	};
 
 	otg_gp: otg-gp-pins {
@@ -858,13 +875,19 @@
 	#size-cells = <0>;
 
 	non-removable;
-	cap-power-off-card;
+	/*
+	 * Keep the BCM4330 powered and running across system suspend (brcmfmac
+	 * then only freezes the bus) instead of removing it and loading the
+	 * firmware again on every resume.  wlan_reset keeps its reset line
+	 * deasserted while the SoC sleeps.
+	 */
+	keep-power-in-suspend;
 	bus-width = <4>;
 	mmc-pwrseq = <&wlan_pwrseq>;
 	vmmc-supply = <&vtf_reg>;
 
 	pinctrl-names = "default";
-	pinctrl-0 = <&sd3_clk>, <&sd3_cmd>, <&sd3_bus4>;
+	pinctrl-0 = <&sd3_clk>, <&sd3_cmd>, <&sd3_bus4>, <&wlan_reset>;
 
 	brcmf: wifi@1 {
 		compatible = "brcm,bcm4330-fmac", "brcm,bcm4329-fmac";
