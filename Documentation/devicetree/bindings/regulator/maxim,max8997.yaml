@@ -14,8 +14,8 @@ description: |
   regulators, charger controller with fuel gauge, RTC, clock outputs, haptic
   motor driver, flash LED driver and Micro-USB Interface Controller.
 
-  The binding here is not complete and describes only regulator and charger
-  controller parts.
+  The binding here is not complete and describes only the regulator, charger
+  controller and haptic motor driver parts.
 
 properties:
   compatible:
@@ -24,6 +24,45 @@ properties:
   charger-supply:
     description: |
       Regulator node for charging current.
+
+  haptic:
+    type: object
+    additionalProperties: false
+    description:
+      Haptic motor driver, operated in its external mode, in which a PWM
+      signal from the host sets the drive waveform.
+
+    properties:
+      compatible:
+        const: maxim,max8997-haptic
+
+      pwms:
+        maxItems: 1
+        description:
+          PWM signal for the motor driver. Its period is the period of the
+          drive signal.
+
+      inmotor-supply:
+        description:
+          Regulator that supplies the motor driver.
+
+      maxim,lra-motor:
+        type: boolean
+        description:
+          The motor is a linear resonant actuator (LRA). Without this
+          property it is an eccentric rotating mass (ERM) motor.
+
+      maxim,pwm-divisor:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        enum: [32, 64, 128, 256]
+        default: 128
+        description:
+          Divisor the motor driver applies to the PWM signal.
+
+    required:
+      - compatible
+      - pwms
+      - inmotor-supply
 
   interrupts:
     items:
@@ -417,6 +456,14 @@ examples:
             max8997,pmic-buck1-dvs-voltage = <1350000>;
             max8997,pmic-buck2-dvs-voltage = <1100000>;
             max8997,pmic-buck5-dvs-voltage = <1200000>;
+
+            haptic {
+                compatible = "maxim,max8997-haptic";
+                pwms = <&pwm 1 38022 0>;
+                inmotor-supply = <&vmotor_reg>;
+                maxim,lra-motor;
+                maxim,pwm-divisor = <128>;
+            };
 
             regulators {
                 LDO1 {
