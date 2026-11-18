@@ -492,6 +492,20 @@
 
 		charger-supply = <&charger_reg>;
 
+		/*
+		 * Vibrator: an LRA driven in external PWM mode.  The PWM
+		 * period and the supply are those of the vendor kernel's
+		 * board file; its divisor of 256 gave a weak vibration, 128
+		 * a strong one (presumably closer to the motor's resonance).
+		 */
+		haptic {
+			compatible = "maxim,max8997-haptic";
+			pwms = <&pwm 1 38022 0>;
+			inmotor-supply = <&vmotor_reg>;
+			maxim,lra-motor;
+			maxim,pwm-divisor = <128>;
+		};
+
 		regulators {
 			vadc_reg: LDO1 {
 				regulator-name = "VADC_3.3V_C210";
@@ -837,6 +851,13 @@
 		samsung,pins = "gpx0-4";
 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 	};
+};
+
+&pwm {
+	pinctrl-0 = <&pwm1_out>;
+	pinctrl-names = "default";
+	samsung,pwm-outputs = <1>;
+	status = "okay";
 };
 
 &rtc {
