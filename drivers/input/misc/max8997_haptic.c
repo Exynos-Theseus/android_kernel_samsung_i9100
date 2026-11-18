@@ -213,10 +213,12 @@ static int max8997_haptic_play_effect(struct input_dev *dev, void *data,
 				  struct ff_effect *effect)
 {
 	struct max8997_haptic *chip = input_get_drvdata(dev);
+	unsigned int magnitude = effect->u.rumble.strong_magnitude;
 
-	chip->level = effect->u.rumble.strong_magnitude;
-	if (!chip->level)
-		chip->level = effect->u.rumble.weak_magnitude;
+	if (!magnitude)
+		magnitude = effect->u.rumble.weak_magnitude;
+	/* The duty cycle code wants a percentage, the effect gives 0..0xffff */
+	chip->level = DIV_ROUND_UP(magnitude * 100, 0xffff);
 
 	schedule_work(&chip->work);
 
