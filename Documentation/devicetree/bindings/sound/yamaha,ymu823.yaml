@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/yamaha,ymu823.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Yamaha YMU823 (MC-1N2) audio codec
+
+maintainers:
+  - Wilson Ying <wilson@exynos-theseus.org>
+
+description:
+  The YMU823, also known as MC-1N2, is a low power audio codec with three
+  digital audio ports, a stereo DAC and ADC, three microphone inputs and
+  headphone, speaker, earpiece and line outputs.  It is controlled over I2C.
+
+allOf:
+  - $ref: dai-common.yaml#
+
+properties:
+  compatible:
+    const: yamaha,ymu823
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: master clock on the CLKI0 pin
+
+  '#sound-dai-cells':
+    const: 0
+
+  MICBIAS1-supply:
+    description: external bias supply of the microphone on MIC1
+
+  MICBIAS2-supply:
+    description: external bias supply of the microphone on MIC2
+
+  MICBIAS3-supply:
+    description: external bias supply of the microphone on MIC3
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - '#sound-dai-cells'
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        audio-codec@3a {
+            compatible = "yamaha,ymu823";
+            reg = <0x3a>;
+            clocks = <&pmu_system_controller 0>;
+            #sound-dai-cells = <0>;
+            MICBIAS1-supply = <&mic_bias_reg>;
+        };
+    };

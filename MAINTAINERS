@@ -25571,6 +25571,12 @@ T:	git git://git.kernel.org/pub/scm/linux/kernel/git/kees/linux.git for-next/har
 F:	Documentation/admin-guide/LSM/Yama.rst
 F:	security/yama/
 
+YAMAHA YMU823 AUDIO CODEC DRIVER
+M:	Wilson Ying <wilson@exynos-theseus.org>
+L:	linux-sound@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/sound/yamaha,ymu823.yaml
+
 YAML NETLINK (YNL)
 M:	Donald Hunter <donald.hunter@gmail.com>
 M:	Jakub Kicinski <kuba@kernel.org>
