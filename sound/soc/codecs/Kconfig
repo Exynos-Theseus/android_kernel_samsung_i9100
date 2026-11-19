@@ -349,6 +349,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_WSA881X
 	imply SND_SOC_WSA883X
 	imply SND_SOC_WSA884X
+	imply SND_SOC_YMU823
 	imply SND_SOC_ZL38060
 	help
 	  Normally ASoC codec drivers are only built if a machine driver which
@@ -2464,6 +2465,18 @@ config SND_SOC_WSA884X
 	help
 	  This enables support for Qualcomm WSA8840/WSA8845/WSA8845H Class-D
 	  Smart Speaker Amplifier.
+
+config SND_SOC_YMU823
+	tristate "Yamaha YMU823 (MC-1N2) CODEC"
+	depends on I2C
+	depends on COMMON_CLK
+	select REGMAP
+	help
+	  Enable support for the Yamaha YMU823 (MC-1N2) audio codec, found
+	  in the Samsung Galaxy S II (GT-I9100).
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called snd-soc-ymu823.
 
 config SND_SOC_ZL38060
 	tristate "Microsemi ZL38060 Connected Home Audio Processor"
