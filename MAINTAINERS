@@ -20411,6 +20411,11 @@ L:	linux-fbdev@vger.kernel.org
 S:	Maintained
 F:	drivers/video/fbdev/s3c-fb.c
 
+SAMSUNG GALAXY S II (GT-I9100) ANDROID KERNEL CONFIGURATION
+M:	Wilson Ying <wilson@exynos-theseus.org>
+S:	Maintained
+F:	arch/arm/configs/theseus_i9100_defconfig
+
 SAMSUNG INTERCONNECT DRIVERS
 M:	Sylwester Nawrocki <s.nawrocki@samsung.com>
 M:	Artur Świgoń <a.swigon@samsung.com>
