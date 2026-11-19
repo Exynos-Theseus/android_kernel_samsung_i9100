@@ -92,6 +92,41 @@
 		enable-active-high;
 	};
 
+	mic_bias_reg: regulator-6 {
+		compatible = "regulator-fixed";
+		regulator-name = "MIC_BIAS";
+		gpio = <&gpe1 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	submic_bias_reg: regulator-7 {
+		compatible = "regulator-fixed";
+		regulator-name = "SUB_MIC_BIAS";
+		gpio = <&gpe2 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	earmic_bias_reg: regulator-8 {
+		compatible = "regulator-fixed";
+		regulator-name = "EAR_MIC_BIAS";
+		gpio = <&gpe2 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	sound {
+		compatible = "samsung,i9100-audio";
+		model = "GT-I9100";
+		headset-detect-gpios = <&gpx3 2 GPIO_ACTIVE_LOW>;
+
+		cpu {
+			sound-dai = <&i2s0 0>;
+		};
+
+		codec {
+			sound-dai = <&ymu823>;
+		};
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -722,6 +757,24 @@
 	};
 };
 
+&i2c_6 {
+	samsung,i2c-sda-delay = <100>;
+	samsung,i2c-max-bus-freq = <100000>;
+
+	status = "okay";
+
+	ymu823: audio-codec@3a {
+		compatible = "yamaha,ymu823";
+		reg = <0x3a>;
+		/* 24 MHz on XCLKOUT, from XUSBXTI */
+		clocks = <&pmu_system_controller 0>;
+		#sound-dai-cells = <0>;
+		MICBIAS1-supply = <&mic_bias_reg>;
+		MICBIAS2-supply = <&earmic_bias_reg>;
+		MICBIAS3-supply = <&submic_bias_reg>;
+	};
+};
+
 &i2c_7 {
 	status = "okay";
 
@@ -736,6 +789,13 @@
 		compatible = "asahi-kasei,ak8975";
 		reg = <0x0c>;
 	};
+};
+
+&i2s0 {
+	pinctrl-0 = <&i2s0_bus>;
+	pinctrl-names = "default";
+
+	status = "okay";
 };
 
 &pinctrl_0 {
@@ -851,6 +911,11 @@
 		samsung,pins = "gpx0-4";
 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 	};
+};
+
+&pmu_system_controller {
+	assigned-clocks = <&pmu_system_controller 0>;
+	assigned-clock-parents = <&clock CLK_XUSBXTI>;
 };
 
 &pwm {
