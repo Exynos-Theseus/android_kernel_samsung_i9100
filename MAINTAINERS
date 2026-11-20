@@ -25576,6 +25576,7 @@ M:	Wilson Ying <wilson@exynos-theseus.org>
 L:	linux-sound@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/sound/yamaha,ymu823.yaml
+F:	sound/soc/codecs/ymu823.c
 
 YAML NETLINK (YNL)
 M:	Donald Hunter <donald.hunter@gmail.com>
