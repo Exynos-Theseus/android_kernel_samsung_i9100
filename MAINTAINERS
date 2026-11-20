@@ -25578,6 +25578,7 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/sound/samsung,i9100-audio.yaml
 F:	Documentation/devicetree/bindings/sound/yamaha,ymu823.yaml
 F:	sound/soc/codecs/ymu823.c
+F:	sound/soc/samsung/i9100_ymu823.c
 
 YAML NETLINK (YNL)
 M:	Donald Hunter <donald.hunter@gmail.com>
