@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/samsung,i9100-audio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Galaxy S II (GT-I9100) sound card
+
+maintainers:
+  - Wilson Ying <wilson@exynos-theseus.org>
+
+description:
+  Sound card of the Samsung Galaxy S II (GT-I9100), made of the Exynos4210
+  I2S0 controller and a Yamaha YMU823 (MC-1N2) codec.  The codec provides
+  the bit and frame clocks.
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,i9100-audio
+
+  audio-routing:
+    description: |
+      List of the connections between audio components; each entry is a
+      pair of strings, the first being the connection's sink, the second
+      being the connection's source.
+
+      Valid card widgets are "Headphone", "Speaker", "Earpiece", "Main Mic",
+      "Sub Mic" and "Headset Mic".  For the codec's pins see
+      yamaha,ymu823.yaml.
+
+  mic-bias-supply:
+    description: Bias supply of the main microphone.
+
+  submic-bias-supply:
+    description: Bias supply of the second microphone.
+
+  headset-mic-bias-supply:
+    description: Bias supply of the headset microphone.
+
+  headset-detect-gpios:
+    maxItems: 1
+    description: GPIO that is active while a plug is in the 3.5 mm jack.
+
+  cpu:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        maxItems: 1
+        description: phandle to the I2S controller
+    required:
+      - sound-dai
+
+  codec:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        maxItems: 1
+        description: phandle to the YMU823 codec
+    required:
+      - sound-dai
+
+required:
+  - compatible
+  - model
+  - audio-routing
+  - mic-bias-supply
+  - submic-bias-supply
+  - headset-mic-bias-supply
+  - cpu
+  - codec
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    sound {
+        compatible = "samsung,i9100-audio";
+        model = "GT-I9100";
+        mic-bias-supply = <&mic_bias_reg>;
+        submic-bias-supply = <&submic_bias_reg>;
+        headset-mic-bias-supply = <&earmic_bias_reg>;
+        headset-detect-gpios = <&gpx3 2 GPIO_ACTIVE_LOW>;
+        audio-routing = "Headphone", "HPL",
+                        "Headphone", "HPR",
+                        "Speaker", "SPL",
+                        "Earpiece", "RCV",
+                        "MIC1", "Main Mic",
+                        "MIC2", "Headset Mic",
+                        "MIC3", "Sub Mic";
+
+        codec {
+            sound-dai = <&ymu823>;
+        };
+
+        cpu {
+            sound-dai = <&i2s0 0>;
+        };
+    };
