@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/wwan/intel,xmm6260.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Intel XMM6260 modem on an HSIC link
+
+maintainers:
+  - Wilson Ying <wilson@exynos-theseus.org>
+
+description:
+  The XMM6260 is a 3G modem connected to the application processor over
+  HSIC USB, with sideband GPIO lines for power, reset, link state and
+  wakeup. It has no storage for its firmware; the host loads the
+  firmware and the NV data through the modem's boot ROM on every
+  power-up.
+
+properties:
+  compatible:
+    const: intel,xmm6260
+
+  firmware-name:
+    maxItems: 1
+    description: Modem image, laid out as Samsung's MODEM partition.
+
+  power-gpios:
+    maxItems: 1
+    description: CP_ON, pulsed to switch the modem on.
+
+  reset-gpios:
+    maxItems: 1
+    description: Modem reset (CP_RESET).
+
+  reset-request-gpios:
+    maxItems: 1
+    description: Reset request line (RESET_REQ_N).
+
+  host-active-gpios:
+    maxItems: 1
+    description: Tells the modem that the host is running (PDA_ACTIVE).
+
+  link-active-gpios:
+    maxItems: 1
+    description: Tells the modem that the HSIC link is in use.
+
+  modem-wakeup-gpios:
+    maxItems: 1
+    description: Host to modem wakeup request (SLAVE_WAKEUP).
+
+  modem-active-gpios:
+    maxItems: 1
+    description: Modem running indication (PHONE_ACTIVE), also an interrupt.
+
+  crash-dump-gpios:
+    maxItems: 1
+    description: Modem crash dump indication (CP_DUMP_INT).
+
+  host-wakeup-gpios:
+    maxItems: 1
+    description: Modem to host wakeup request (HOST_WAKEUP).
+
+required:
+  - compatible
+  - firmware-name
+  - power-gpios
+  - reset-gpios
+  - reset-request-gpios
+  - host-active-gpios
+  - link-active-gpios
+  - modem-wakeup-gpios
+  - modem-active-gpios
+  - crash-dump-gpios
+  - host-wakeup-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    modem {
+        compatible = "intel,xmm6260";
+        firmware-name = "samsung/i9100/modem.bin";
+        power-gpios = <&gpc1 1 GPIO_ACTIVE_HIGH>;
+        reset-gpios = <&gpx1 4 GPIO_ACTIVE_LOW>;
+        reset-request-gpios = <&gpy4 6 GPIO_ACTIVE_LOW>;
+        host-active-gpios = <&gpy4 2 GPIO_ACTIVE_HIGH>;
+        link-active-gpios = <&gpy3 5 GPIO_ACTIVE_HIGH>;
+        modem-wakeup-gpios = <&gpx1 0 GPIO_ACTIVE_HIGH>;
+        modem-active-gpios = <&gpx1 6 GPIO_ACTIVE_HIGH>;
+        crash-dump-gpios = <&gpx1 2 GPIO_ACTIVE_HIGH>;
+        host-wakeup-gpios = <&gpx1 1 GPIO_ACTIVE_HIGH>;
+    };
