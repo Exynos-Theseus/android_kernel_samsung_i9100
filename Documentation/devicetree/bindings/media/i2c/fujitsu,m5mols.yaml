@@ -15,6 +15,9 @@ description:
   an 8 megapixel sensor and outputs YUV or JPEG data over a two-lane MIPI
   CSI-2 bus. It is controlled over I2C and signals events with an interrupt.
 
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
 properties:
   compatible:
     const: fujitsu,m5mols
@@ -88,7 +91,7 @@ required:
   - d_sensor-supply
   - port
 
-additionalProperties: false
+unevaluatedProperties: false
 
 examples:
   - |
@@ -114,6 +117,7 @@ examples:
             clocks = <&camera 0>;
             clock-names = "mclk";
             clock-frequency = <24000000>;
+            orientation = <1>;
 
             port {
                 endpoint {
