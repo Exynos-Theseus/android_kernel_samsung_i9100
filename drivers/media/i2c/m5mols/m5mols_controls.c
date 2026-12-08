@@ -13,6 +13,7 @@
 #include <linux/delay.h>
 #include <linux/videodev2.h>
 #include <media/v4l2-ctrls.h>
+#include <media/v4l2-fwnode.h>
 
 #include "m5mols.h"
 #include "m5mols_reg.h"
@@ -665,7 +666,9 @@ static const s64 ev_bias_qmenu[] = {
 
 int m5mols_init_controls(struct v4l2_subdev *sd)
 {
+	struct i2c_client *client = v4l2_get_subdevdata(sd);
 	struct m5mols_info *info = to_m5mols(sd);
+	struct v4l2_fwnode_device_properties props;
 	u16 exposure_max;
 	u16 zoom_step;
 	int ret;
@@ -675,8 +678,12 @@ int m5mols_init_controls(struct v4l2_subdev *sd)
 	if (ret < 0)
 		return ret;
 
+	ret = v4l2_fwnode_device_parse(&client->dev, &props);
+	if (ret < 0)
+		return ret;
+
 	zoom_step = is_manufacturer(info, REG_SAMSUNG_OPTICS) ? 31 : 1;
-	v4l2_ctrl_handler_init(&info->handle, 25);
+	v4l2_ctrl_handler_init(&info->handle, 27);
 
 	info->auto_wb = v4l2_ctrl_new_std_menu(&info->handle,
 			&m5mols_ctrl_ops, V4L2_CID_AUTO_N_PRESET_WHITE_BALANCE,
@@ -754,6 +761,10 @@ int m5mols_init_controls(struct v4l2_subdev *sd)
 							V4L2_AUTO_FOCUS_RANGE_INFINITY,
 							0, V4L2_AUTO_FOCUS_RANGE_AUTO);
 	}
+
+	/* Mounting orientation and rotation, from the firmware description */
+	v4l2_ctrl_new_fwnode_properties(&info->handle, &m5mols_ctrl_ops,
+					&props);
 
 	if (info->handle.error) {
 		int ret = info->handle.error;
