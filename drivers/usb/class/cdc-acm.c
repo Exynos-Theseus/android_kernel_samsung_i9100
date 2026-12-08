@@ -1983,6 +1983,11 @@ static const struct usb_device_id acm_ids[] = {
 
 	/* NOTE: non-Nokia COMM/ACM/0xff is likely MSFT RNDIS... NOT a modem! */
 
+#if IS_ENABLED(CONFIG_WWAN_SAMSUNG_XMM626X)
+	{ USB_DEVICE(0x1519, 0x0020),	/* XMM626x firmware, Samsung IPC */
+	.driver_info = IGNORE_DEVICE,
+	},
+#endif
 #if IS_ENABLED(CONFIG_INPUT_IMS_PCU)
 	{ USB_DEVICE(0x04d8, 0x0082),	/* Application mode */
 	.driver_info = IGNORE_DEVICE,
