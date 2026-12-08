@@ -474,6 +474,7 @@
 		clocks = <&camera 0>;
 		clock-names = "mclk";
 		clock-frequency = <24000000>;
+		orientation = <1>; /* back */
 
 		port {
 			m5mols_ep: endpoint {
