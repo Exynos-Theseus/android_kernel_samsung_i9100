@@ -256,6 +256,40 @@ done:
 }
 
 
+/*
+ * Undo start_streaming(): stop the capture, reset the state and give all
+ * buffers back to videobuf2 in the queued state, as it requires when
+ * start_streaming() fails. The pipeline has already undone a failed
+ * set_stream itself.
+ */
+static void fimc_capture_start_cleanup(struct fimc_dev *fimc)
+{
+	struct fimc_vid_cap *cap = &fimc->vid_cap;
+	struct fimc_vid_buffer *buf;
+	unsigned long flags;
+
+	spin_lock_irqsave(&fimc->slock, flags);
+
+	fimc_deactivate_capture(fimc);
+	fimc->state &= ~(1 << ST_CAPT_PEND | 1 << ST_CAPT_RUN |
+			 1 << ST_CAPT_SHUT | 1 << ST_CAPT_STREAM |
+			 1 << ST_CAPT_ISP_STREAM);
+
+	while (!list_empty(&cap->pending_buf_q)) {
+		buf = fimc_pending_queue_pop(cap);
+		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_QUEUED);
+	}
+	while (!list_empty(&cap->active_buf_q)) {
+		buf = fimc_active_queue_pop(cap);
+		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_QUEUED);
+	}
+
+	fimc_hw_reset(fimc);
+	cap->buf_index = 0;
+
+	spin_unlock_irqrestore(&fimc->slock, flags);
+}
+
 static int start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct fimc_ctx *ctx = q->drv_priv;
@@ -267,10 +301,8 @@ static int start_streaming(struct vb2_queue *q, unsigned int count)
 	vid_cap->frame_count = 0;
 
 	ret = fimc_capture_hw_init(fimc);
-	if (ret) {
-		fimc_capture_state_cleanup(fimc, false);
-		return ret;
-	}
+	if (ret)
+		goto err_cleanup;
 
 	set_bit(ST_CAPT_PEND, &fimc->state);
 
@@ -280,11 +312,18 @@ static int start_streaming(struct vb2_queue *q, unsigned int count)
 	    !test_and_set_bit(ST_CAPT_STREAM, &fimc->state)) {
 		fimc_activate_capture(ctx);
 
-		if (!test_and_set_bit(ST_CAPT_ISP_STREAM, &fimc->state))
-			return fimc_pipeline_call(&vid_cap->ve, set_stream, 1);
+		if (!test_and_set_bit(ST_CAPT_ISP_STREAM, &fimc->state)) {
+			ret = fimc_pipeline_call(&vid_cap->ve, set_stream, 1);
+			if (ret)
+				goto err_cleanup;
+		}
 	}
 
 	return 0;
+
+err_cleanup:
+	fimc_capture_start_cleanup(fimc);
+	return ret;
 }
 
 static void stop_streaming(struct vb2_queue *q)
