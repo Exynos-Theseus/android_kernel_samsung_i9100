@@ -889,7 +889,11 @@ static int m5mols_fw_start(struct v4l2_subdev *sd)
 	return ret;
 }
 
-/* Execute the lens soft-landing algorithm */
+/*
+ * Execute the lens soft-landing algorithm: park the lens before the power
+ * goes away. The Samsung Techwin firmware reports the end in the system
+ * status register; other firmware clears the busy bit of the AF status.
+ */
 static int m5mols_auto_focus_stop(struct m5mols_info *info)
 {
 	int ret;
@@ -897,10 +901,15 @@ static int m5mols_auto_focus_stop(struct m5mols_info *info)
 	ret = m5mols_write(&info->sd, AF_EXECUTE, REG_AF_STOP);
 	if (!ret)
 		ret = m5mols_write(&info->sd, AF_MODE, REG_AF_POWEROFF);
-	if (!ret)
-		ret = m5mols_busy_wait(&info->sd, SYSTEM_STATUS, REG_AF_IDLE,
-				       0xff, -1);
-	return ret;
+	if (ret)
+		return ret;
+
+	if (is_manufacturer(info, REG_SAMSUNG_TECHWIN))
+		return m5mols_busy_wait(&info->sd, SYSTEM_STATUS, REG_AF_IDLE,
+					0xff, -1);
+
+	return m5mols_busy_wait(&info->sd, AF_STATUS, 0, REG_AF_BUSY_MASK,
+				M5MOLS_AF_MODE_TIMEOUT);
 }
 
 /**
@@ -924,7 +933,8 @@ static int m5mols_s_power(struct v4l2_subdev *sd, int on)
 		if (!ret)
 			ret = m5mols_fw_start(sd);
 	} else {
-		if (is_manufacturer(info, REG_SAMSUNG_TECHWIN)) {
+		if (is_available_af(info) ||
+		    is_manufacturer(info, REG_SAMSUNG_TECHWIN)) {
 			ret = m5mols_set_mode(info, REG_MONITOR);
 			if (!ret)
 				ret = m5mols_auto_focus_stop(info);
