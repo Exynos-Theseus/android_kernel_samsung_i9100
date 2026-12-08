@@ -334,6 +334,14 @@ static const struct {
 		.name = "FASTBOOT",
 		.devsuf = "fastboot",
 	},
+	[WWAN_PORT_SIPC] = {
+		.name = "SIPC",
+		.devsuf = "sipc",
+	},
+	[WWAN_PORT_SIPC_RFS] = {
+		.name = "SIPC_RFS",
+		.devsuf = "sipcrfs",
+	},
 };
 
 static ssize_t type_show(struct device *dev, struct device_attribute *attr,

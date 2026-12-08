@@ -17,6 +17,9 @@
  * @WWAN_PORT_FIREHOSE: XML based command protocol
  * @WWAN_PORT_XMMRPC: Control protocol for Intel XMM modems
  * @WWAN_PORT_FASTBOOT: Fastboot protocol control
+ * @WWAN_PORT_SIPC: Samsung IPC control messages, one message per read/write
+ * @WWAN_PORT_SIPC_RFS: Samsung IPC remote file system messages, one message
+ *                      per read/write
  *
  * @WWAN_PORT_MAX: Highest supported port types
  * @WWAN_PORT_UNKNOWN: Special value to indicate an unknown port type
@@ -30,6 +33,8 @@ enum wwan_port_type {
 	WWAN_PORT_FIREHOSE,
 	WWAN_PORT_XMMRPC,
 	WWAN_PORT_FASTBOOT,
+	WWAN_PORT_SIPC,
+	WWAN_PORT_SIPC_RFS,
 
 	/* Add new port types above this line */
 
