@@ -319,10 +319,6 @@ int m5mols_lock_3a(struct m5mols_info *info, bool lock);
 int m5mols_set_ctrl(struct v4l2_ctrl *ctrl);
 int m5mols_init_controls(struct v4l2_subdev *sd);
 
-/* The firmware function */
-int m5mols_update_fw(struct v4l2_subdev *sd,
-		     int (*set_power)(struct m5mols_info *, bool));
-
 static inline struct m5mols_info *to_m5mols(struct v4l2_subdev *subdev)
 {
 	return container_of(subdev, struct m5mols_info, sd);

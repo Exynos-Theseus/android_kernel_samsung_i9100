@@ -256,6 +256,19 @@ int m5mols_write(struct v4l2_subdev *sd, u32 reg, u32 val)
 		return -EINVAL;
 	}
 
+	/*
+	 * The ISP runs its firmware from its own flash memory, and the flash
+	 * category also holds the commands that erase and program that
+	 * memory. A failed or interrupted update leaves the camera without
+	 * firmware, so the only command ever sent in that category is the
+	 * one that starts the firmware.
+	 */
+	if (category == I2C_CATEGORY(FLASH_CAM_START) &&
+	    cmd != I2C_COMMAND(FLASH_CAM_START)) {
+		v4l2_err(sd, "refusing write to flash command %02x\n", cmd);
+		return -EPERM;
+	}
+
 	msg->addr = client->addr;
 	msg->flags = 0;
 	msg->len = (u16)size + 4;
@@ -791,13 +804,6 @@ static int m5mols_sensor_power(struct m5mols_info *info, bool enable)
 	return ret;
 }
 
-/* m5mols_update_fw - optional firmware update routine */
-int __attribute__ ((weak)) m5mols_update_fw(struct v4l2_subdev *sd,
-		int (*set_power)(struct m5mols_info *, bool))
-{
-	return 0;
-}
-
 /**
  * m5mols_fw_start - M-5MOLS internal ARM controller initialization
  * @sd: sub-device, as pointed by struct v4l2_subdev
@@ -825,8 +831,6 @@ static int m5mols_fw_start(struct v4l2_subdev *sd)
 	info->isp_ready = 1;
 
 	ret = m5mols_get_version(sd);
-	if (!ret)
-		ret = m5mols_update_fw(sd, m5mols_sensor_power);
 	if (ret)
 		return ret;
 
