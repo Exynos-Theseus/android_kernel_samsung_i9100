@@ -613,11 +613,16 @@ static int m5mols_set_fmt(struct v4l2_subdev *sd,
 	format->field = V4L2_FIELD_NONE;
 
 	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
+		/* The ISP cannot change the resolution while it streams */
+		if (info->streaming) {
+			ret = -EBUSY;
+			goto out;
+		}
 		*sfmt = *format;
 		info->resolution = resolution;
 		info->res_type = type;
 	}
-
+out:
 	mutex_unlock(&info->lock);
 	return ret;
 }
@@ -757,6 +762,7 @@ static int m5mols_s_stream(struct v4l2_subdev *sd, int enable)
 		ret = m5mols_set_mode(info, REG_PARAMETER);
 	}
 
+	info->streaming = enable && !ret;
 	mutex_unlock(&info->lock);
 	return ret;
 }
@@ -835,6 +841,7 @@ static int m5mols_sensor_power(struct m5mols_info *info, bool enable)
 		info->set_power(&client->dev, 0);
 
 	info->isp_ready = 0;
+	info->streaming = 0;
 	info->power = 0;
 
 	return 0;

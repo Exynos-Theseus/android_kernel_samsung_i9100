@@ -195,6 +195,7 @@ struct m5mols_version {
  * @isp_ready: 1 when the ISP controller has completed booting
  * @power: current sensor's power status
  * @ctrl_sync: 1 when the control handler state is restored in H/W
+ * @streaming: 1 while the ISP outputs frames
  * @resolution:	register value for current resolution
  * @mode: register value for current operation mode
  */
@@ -247,6 +248,7 @@ struct m5mols_info {
 	unsigned int isp_ready:1;
 	unsigned int power:1;
 	unsigned int ctrl_sync:1;
+	unsigned int streaming:1;
 
 	u8 resolution;
 	u8 mode;
