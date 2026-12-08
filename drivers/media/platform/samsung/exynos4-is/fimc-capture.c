@@ -562,7 +562,12 @@ static int fimc_capture_release(struct file *file)
 
 	mutex_lock(&fimc->lock);
 
-	if (close && vc->streaming) {
+	/*
+	 * The file handle that owns the queue started the pipeline. Stop it
+	 * when that handle goes away, even if other handles stay open, or
+	 * the next STREAMON starts it a second time and it never stops.
+	 */
+	if (vc->streaming && vc->vbq.owner == file->private_data) {
 		video_device_pipeline_stop(&vc->ve.vdev);
 		vc->streaming = false;
 	}
