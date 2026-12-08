@@ -72,6 +72,7 @@ imx319        Sony IMX319 sensor
 imx334        Sony IMX334 sensor
 imx355        Sony IMX355 sensor
 imx412        Sony IMX412 sensor
+m5mols        Fujitsu M-5MOLS 8MP sensor
 mt9m001       mt9m001
 mt9m111       mt9m111, mt9m112 and mt9m131
 mt9p031       Aptina MT9P031
