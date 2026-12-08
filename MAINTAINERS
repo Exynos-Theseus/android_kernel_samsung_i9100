@@ -2536,6 +2536,7 @@ FUJITSU M-5MOLS CAMERA ISP DRIVER
 M:	Wilson Ying <wilson@exynos-theseus.org>
 L:	linux-media@vger.kernel.org
 S:	Maintained
+F:	Documentation/devicetree/bindings/media/i2c/fujitsu,m5mols.yaml
 F:	drivers/media/i2c/m5mols/
 
 LPC32XX DMAMUX SUPPORT

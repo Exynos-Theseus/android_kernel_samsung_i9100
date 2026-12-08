@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/fujitsu,m5mols.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Fujitsu M-5MOLS camera ISP
+
+maintainers:
+  - Wilson Ying <wilson@exynos-theseus.org>
+
+description:
+  The Fujitsu M-5MOLS (M-5MO LS) is an image signal processor with an
+  embedded ARM core that runs firmware from its own flash memory. It drives
+  an 8 megapixel sensor and outputs YUV or JPEG data over a two-lane MIPI
+  CSI-2 bus. It is controlled over I2C and signals events with an interrupt.
+
+properties:
+  compatible:
+    const: fujitsu,m5mols
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+    description: Reset line, active low.
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: mclk
+
+  clock-frequency:
+    description: Master clock frequency in Hz.
+    default: 24000000
+
+  core-supply:
+    description: ARM core supply, 1.2 V.
+
+  dig_12-supply:
+    description: Digital supply 3, 1.2 V.
+
+  a_sensor-supply:
+    description: Sensor analog supply.
+
+  dig_28-supply:
+    description: Digital supply 2, 2.8 V.
+
+  dig_18-supply:
+    description: Digital supply 1, 1.8 V.
+
+  d_sensor-supply:
+    description: Sensor digital supply, 1.8 V.
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          data-lanes:
+            items:
+              - const: 1
+              - const: 2
+
+        required:
+          - data-lanes
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+  - core-supply
+  - dig_12-supply
+  - a_sensor-supply
+  - dig_28-supply
+  - dig_18-supply
+  - d_sensor-supply
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        image-sensor@1f {
+            compatible = "fujitsu,m5mols";
+            reg = <0x1f>;
+            interrupt-parent = <&gpx1>;
+            interrupts = <5 IRQ_TYPE_EDGE_RISING>;
+            reset-gpios = <&gpy3 7 GPIO_ACTIVE_LOW>;
+            core-supply = <&cam_isp_core>;
+            dig_12-supply = <&cam_sensor_core>;
+            a_sensor-supply = <&cam_io>;
+            dig_28-supply = <&cam_af>;
+            dig_18-supply = <&cam_isp>;
+            d_sensor-supply = <&cam_sensor_io>;
+            clocks = <&camera 0>;
+            clock-names = "mclk";
+            clock-frequency = <24000000>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&csis0_ep>;
+                    data-lanes = <1 2>;
+                };
+            };
+        };
+    };
+...
