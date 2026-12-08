@@ -12075,6 +12075,7 @@ M:	Wilson Ying <wilson@exynos-theseus.org>
 L:	netdev@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/net/wwan/intel,xmm6260.yaml
+F:	drivers/net/wwan/samsung/
 
 iSCSI BOOT FIRMWARE TABLE (iBFT) DRIVER
 M:	Peter Jones <pjones@redhat.com>

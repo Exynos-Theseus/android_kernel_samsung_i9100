@@ -1,0 +1,731 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * KUnit tests for the SIPC 4 framing and the XMM626x boot ROM protocol
+ *
+ * The boot tests run the whole boot sequence against a simulated boot
+ * ROM, which checks every byte it receives and records what was loaded
+ * where.
+ *
+ * Copyright (C) 2026 Wilson Ying <wilson@exynos-theseus.org>
+ */
+
+#include <kunit/test.h>
+#include <linux/crc32.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/unaligned.h>
+#include <linux/vmalloc.h>
+
+#include "sipc4.h"
+#include "xmm626x_boot.h"
+
+/* ---- SIPC 4 ---- */
+
+struct sipc4_sink {
+	unsigned int count;
+	size_t len[8];
+	u8 msg[8][256];
+};
+
+static void sipc4_sink_deliver(void *ctx, const u8 *msg, size_t len)
+{
+	struct sipc4_sink *s = ctx;
+
+	if (s->count < ARRAY_SIZE(s->len)) {
+		s->len[s->count] = len;
+		memcpy(s->msg[s->count], msg, min_t(size_t, len, 256));
+	}
+	s->count++;
+}
+
+/* A 9-byte FMT message: length 9, mseq 1, aseq 0, group 5, index 1, GET */
+static const u8 fmt_msg[] = { 0x09, 0x00, 0x01, 0x00, 0x05, 0x01, 0x02,
+			      0xaa, 0xbb };
+static const u8 fmt_frame[] = { 0x7f, 0x0c, 0x00, 0x00,
+				0x09, 0x00, 0x01, 0x00, 0x05, 0x01, 0x02,
+				0xaa, 0xbb, 0x7e };
+/* RFS message: length 8, command 0x11, id 0x22, two payload bytes */
+static const u8 rfs_msg[] = { 0x08, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44 };
+
+static void sipc4_test_encode_fmt(struct kunit *test)
+{
+	u8 out[32];
+	int n;
+
+	n = sipc4_encode(SIPC4_CH_FMT, fmt_msg, sizeof(fmt_msg), out,
+			 sizeof(out));
+	KUNIT_ASSERT_EQ(test, n, (int)sizeof(fmt_frame));
+	KUNIT_EXPECT_MEMEQ(test, out, fmt_frame, sizeof(fmt_frame));
+	KUNIT_EXPECT_EQ(test, sipc4_frame_len(SIPC4_CH_FMT, sizeof(fmt_msg)),
+			sizeof(fmt_frame));
+}
+
+static void sipc4_test_encode_rfs(struct kunit *test)
+{
+	u8 out[32];
+	int n;
+
+	n = sipc4_encode(SIPC4_CH_RFS, rfs_msg, sizeof(rfs_msg), out,
+			 sizeof(out));
+	KUNIT_ASSERT_EQ(test, n, (int)sizeof(rfs_msg) + 2);
+	KUNIT_EXPECT_EQ(test, out[0], 0x7f);
+	KUNIT_EXPECT_MEMEQ(test, out + 1, rfs_msg, sizeof(rfs_msg));
+	KUNIT_EXPECT_EQ(test, out[n - 1], 0x7e);
+}
+
+static void sipc4_test_encode_reject(struct kunit *test)
+{
+	u8 bad[sizeof(fmt_msg)];
+	u8 out[32];
+
+	memcpy(bad, fmt_msg, sizeof(bad));
+	bad[0] = 0x0a;	/* length field disagrees */
+	KUNIT_EXPECT_EQ(test, sipc4_encode(SIPC4_CH_FMT, bad, sizeof(bad),
+					   out, sizeof(out)), -EINVAL);
+	/* shorter than an FMT header */
+	KUNIT_EXPECT_EQ(test, sipc4_encode(SIPC4_CH_FMT, fmt_msg, 6, out,
+					   sizeof(out)), -EMSGSIZE);
+	/* shorter than an RFS header */
+	KUNIT_EXPECT_EQ(test, sipc4_encode(SIPC4_CH_RFS, rfs_msg, 5, out,
+					   sizeof(out)), -EMSGSIZE);
+	/* output too small */
+	KUNIT_EXPECT_EQ(test, sipc4_encode(SIPC4_CH_FMT, fmt_msg,
+					   sizeof(fmt_msg), out, 4), -ENOSPC);
+}
+
+static void sipc4_test_rx_whole(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_FMT,
+					    sipc4_sink_deliver, s), 0);
+	sipc4_rx_feed(rx, fmt_frame, sizeof(fmt_frame), GFP_KERNEL);
+	KUNIT_ASSERT_EQ(test, s->count, 1U);
+	KUNIT_EXPECT_EQ(test, s->len[0], sizeof(fmt_msg));
+	KUNIT_EXPECT_MEMEQ(test, s->msg[0], fmt_msg, sizeof(fmt_msg));
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_bytewise(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+	size_t i;
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_FMT,
+					    sipc4_sink_deliver, s), 0);
+	for (i = 0; i < sizeof(fmt_frame); i++)
+		sipc4_rx_feed(rx, fmt_frame + i, 1, GFP_KERNEL);
+	KUNIT_ASSERT_EQ(test, s->count, 1U);
+	KUNIT_EXPECT_MEMEQ(test, s->msg[0], fmt_msg, sizeof(fmt_msg));
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_resync(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	u8 buf[3 + 2 * sizeof(fmt_frame)];
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+
+	/* garbage, a frame whose END is wrong, then a good frame */
+	buf[0] = 0x00;
+	buf[1] = 0x7e;
+	buf[2] = 0x55;
+	memcpy(buf + 3, fmt_frame, sizeof(fmt_frame));
+	buf[3 + sizeof(fmt_frame) - 1] = 0x00;
+	memcpy(buf + 3 + sizeof(fmt_frame), fmt_frame, sizeof(fmt_frame));
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_FMT,
+					    sipc4_sink_deliver, s), 0);
+	sipc4_rx_feed(rx, buf, sizeof(buf), GFP_KERNEL);
+	KUNIT_EXPECT_EQ(test, s->count, 1U);
+	KUNIT_EXPECT_EQ(test, rx->dropped, 1U);
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_wrong_end_is_start(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	u8 buf[2 * sizeof(fmt_frame) - 1];
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+
+	/* the first frame lost its END; the next START must not be lost */
+	memcpy(buf, fmt_frame, sizeof(fmt_frame) - 1);
+	memcpy(buf + sizeof(fmt_frame) - 1, fmt_frame, sizeof(fmt_frame));
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_FMT,
+					    sipc4_sink_deliver, s), 0);
+	sipc4_rx_feed(rx, buf, sizeof(buf), GFP_KERNEL);
+	KUNIT_EXPECT_EQ(test, s->count, 1U);
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_fragments(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	/* the 9-byte message split as 4 + 5 bytes, group id 3 */
+	static const u8 frames[] = {
+		0x7f, 0x07, 0x00, 0x83, 0x09, 0x00, 0x01, 0x00, 0x7e,
+		0x7f, 0x08, 0x00, 0x03, 0x05, 0x01, 0x02, 0xaa, 0xbb, 0x7e,
+	};
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_FMT,
+					    sipc4_sink_deliver, s), 0);
+	sipc4_rx_feed(rx, frames, sizeof(frames), GFP_KERNEL);
+	KUNIT_ASSERT_EQ(test, s->count, 1U);
+	KUNIT_EXPECT_EQ(test, s->len[0], sizeof(fmt_msg));
+	KUNIT_EXPECT_MEMEQ(test, s->msg[0], fmt_msg, sizeof(fmt_msg));
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_rfs(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	u8 frame[sizeof(rfs_msg) + 2];
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+
+	frame[0] = 0x7f;
+	memcpy(frame + 1, rfs_msg, sizeof(rfs_msg));
+	frame[sizeof(frame) - 1] = 0x7e;
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_RFS,
+					    sipc4_sink_deliver, s), 0);
+	sipc4_rx_feed(rx, frame, sizeof(frame), GFP_KERNEL);
+	KUNIT_ASSERT_EQ(test, s->count, 1U);
+	/* the RFS header is part of what userspace gets */
+	KUNIT_EXPECT_EQ(test, s->len[0], sizeof(rfs_msg));
+	KUNIT_EXPECT_MEMEQ(test, s->msg[0], rfs_msg, sizeof(rfs_msg));
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_oversize(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	u8 hdr[7] = { 0x7f };
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+
+	put_unaligned_le32(SIPC4_RFS_FRAME_MAX + 1, hdr + 1);
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_RFS,
+					    sipc4_sink_deliver, s), 0);
+	sipc4_rx_feed(rx, hdr, sizeof(hdr), GFP_KERNEL);
+	KUNIT_EXPECT_EQ(test, rx->dropped, 1U);
+	KUNIT_EXPECT_EQ(test, s->count, 0U);
+	sipc4_rx_free(rx);
+}
+
+/* ---- boot ROM command whitelist ---- */
+
+static void xmm626x_test_checksum(struct kunit *test)
+{
+	static const u8 data[] = { 0x01, 0x10, 0x11, 0x00 };
+
+	/* 4 + 0x208 + 0x01 + 0x10 + 0x11 */
+	KUNIT_EXPECT_EQ(test, xmm626x_cmd_checksum(0x208, data, 4), 0x22e);
+	KUNIT_EXPECT_EQ(test, xmm626x_xor(data, 4), 0x00);
+}
+
+static u8 build_out[XMM626X_CMD_BUF_LEN];
+
+static int build(struct xmm626x_boot_state *st, u16 code, const u8 *data,
+		 size_t len)
+{
+	return xmm626x_cmd_build(st, code, data, len, build_out,
+				 sizeof(build_out));
+}
+
+static void xmm626x_test_whitelist(struct kunit *test)
+{
+	struct xmm626x_boot_state st = { };
+	u8 *blk = kunit_kzalloc(test, XMM626X_BLOCK, GFP_KERNEL);
+	u8 a[4];
+	size_t done;
+	u16 code;
+
+	/* every code outside the list is refused */
+	for (code = 0; code < 0x1000; code++) {
+		if (xmm626x_cmd_fixed_size(code) > 0)
+			continue;
+		KUNIT_EXPECT_EQ(test, build(&st, code, a, 4), -EPERM);
+	}
+
+	/* writing without an address */
+	KUNIT_EXPECT_EQ(test, build(&st, XMM626X_CMD_WRITE_BLOCK, blk, 16), -EPERM);
+
+	/* any address other than the two load addresses */
+	put_unaligned_le32(XMM626X_FW_ADDRESS + 4, a);
+	KUNIT_EXPECT_EQ(test, build(&st, XMM626X_CMD_SET_ADDRESS, a, 4), -EPERM);
+	put_unaligned_le32(0x61080000, a);
+	KUNIT_EXPECT_EQ(test, build(&st, XMM626X_CMD_SET_ADDRESS, a, 4), -EPERM);
+
+	/* the NV region takes exactly XMM626X_NV_SIZE bytes */
+	put_unaligned_le32(XMM626X_NV_ADDRESS, a);
+	KUNIT_ASSERT_GT(test, build(&st, XMM626X_CMD_SET_ADDRESS, a, 4), 0);
+	for (done = 0; done < XMM626X_NV_SIZE; done += XMM626X_BLOCK)
+		KUNIT_ASSERT_GT(test, build(&st, XMM626X_CMD_WRITE_BLOCK, blk, XMM626X_BLOCK), 0);
+	KUNIT_EXPECT_EQ(test, build(&st, XMM626X_CMD_WRITE_BLOCK, blk, 1), -EPERM);
+
+	/* another command closes the region */
+	put_unaligned_le16(0, a);
+	KUNIT_ASSERT_GT(test, build(&st, XMM626X_CMD_SEC_END, a, 2), 0);
+	KUNIT_EXPECT_EQ(test, build(&st, XMM626X_CMD_WRITE_BLOCK, blk, 1), -EPERM);
+
+	/* data larger than the command's area */
+	KUNIT_EXPECT_EQ(test, build(&st, XMM626X_CMD_PORT_CONFIG, blk, 0x801), -EINVAL);
+}
+
+static void xmm626x_test_cmd_layout(struct kunit *test)
+{
+	struct xmm626x_boot_state st = { };
+	u8 *out = kunit_kmalloc(test, XMM626X_CMD_BUF_LEN, GFP_KERNEL);
+	static const u8 data[] = { 0x01, 0x10, 0x11, 0x00 };
+	int n, i;
+
+	n = xmm626x_cmd_build(&st, XMM626X_CMD_HW_RESET, data, 4, out,
+			      XMM626X_CMD_BUF_LEN);
+	KUNIT_ASSERT_EQ(test, n, XMM626X_CMD_HDR_LEN + XMM626X_BLOCK);
+	KUNIT_EXPECT_EQ(test, get_unaligned_le16(out), 0x22e);
+	KUNIT_EXPECT_EQ(test, get_unaligned_le16(out + 2), 0x208);
+	KUNIT_EXPECT_EQ(test, get_unaligned_le32(out + 4), 4U);
+	KUNIT_EXPECT_MEMEQ(test, out + 8, data, 4);
+	for (i = 12; i < n; i++)
+		if (out[i])
+			break;
+	KUNIT_EXPECT_EQ(test, i, n);
+}
+
+/* ---- simulated boot ROM ---- */
+
+enum sim_state {
+	SIM_HELLO, SIM_PSI_HDR, SIM_PSI, SIM_PSI_CRC, SIM_EBL_SIZE, SIM_EBL,
+	SIM_EBL_CRC, SIM_CMD_HDR, SIM_CMD_DATA, SIM_DONE, SIM_FAIL,
+};
+
+struct sim {
+	struct kunit *test;
+	enum sim_state state;
+	unsigned int ignore_hellos;
+	unsigned int refuse_hellos;	/* hello writes that time out */
+
+	u8 in[XMM626X_CMD_BUF_LEN];
+	size_t in_have, in_want;
+	u8 xor;
+	size_t left;
+
+	u8 out[512];
+	size_t out_have;
+
+	u16 code;
+	u32 addr;
+	u32 fw_crc, nv_crc;
+	size_t fw_len, nv_len;
+	unsigned int ncodes;
+	u16 codes[16];
+	unsigned int failures;
+};
+
+static void sim_reply(struct sim *s, const void *p, size_t n)
+{
+	if (s->out_have + n > sizeof(s->out)) {
+		s->failures++;
+		return;
+	}
+	memcpy(s->out + s->out_have, p, n);
+	s->out_have += n;
+}
+
+static void sim_reply16(struct sim *s, u16 v)
+{
+	u8 b[2];
+
+	put_unaligned_le16(v, b);
+	sim_reply(s, b, 2);
+}
+
+static void sim_fail(struct sim *s)
+{
+	s->failures++;
+	s->state = SIM_FAIL;
+}
+
+static void sim_expect(struct sim *s, enum sim_state st, size_t n)
+{
+	s->state = st;
+	s->in_have = 0;
+	s->in_want = n;
+}
+
+static void sim_port_config(struct sim *s)
+{
+	u8 cfg[0x4c];
+	int i;
+
+	for (i = 0; i < sizeof(cfg); i++)
+		cfg[i] = i ^ 0x5a;
+	sim_reply(s, cfg, sizeof(cfg));
+}
+
+static void sim_command(struct sim *s)
+{
+	u16 sum = get_unaligned_le16(s->in);
+	u32 len = get_unaligned_le32(s->in + 4);
+	int fixed = xmm626x_cmd_fixed_size(s->code);
+	u8 *data = s->in + 8;
+	u8 reply[8] = { };
+	size_t i;
+	bool ack;
+
+	if (s->ncodes < ARRAY_SIZE(s->codes))
+		s->codes[s->ncodes++] = s->code;
+	if (len > fixed || sum != xmm626x_cmd_checksum(s->code, data, len)) {
+		sim_fail(s);
+		return;
+	}
+	for (i = len; i < fixed; i++)
+		if (data[i]) {
+			sim_fail(s);
+			return;
+		}
+
+	switch (s->code) {
+	case XMM626X_CMD_PORT_CONFIG:
+		for (i = 0; i < 0x4c; i++)
+			if (data[i] != (i ^ 0x5a))
+				s->failures++;
+		ack = true;
+		break;
+	case XMM626X_CMD_SEC_START:
+	case XMM626X_CMD_SEC_END:
+		ack = true;
+		break;
+	case XMM626X_CMD_SET_ADDRESS:
+		s->addr = get_unaligned_le32(data);
+		if (s->addr != XMM626X_FW_ADDRESS &&
+		    s->addr != XMM626X_NV_ADDRESS)
+			s->failures++;
+		ack = true;
+		break;
+	case XMM626X_CMD_WRITE_BLOCK:
+		if (s->addr == XMM626X_FW_ADDRESS) {
+			s->fw_crc = crc32_le(s->fw_crc, data, len);
+			s->fw_len += len;
+		} else if (s->addr == XMM626X_NV_ADDRESS) {
+			s->nv_crc = crc32_le(s->nv_crc, data, len);
+			s->nv_len += len;
+		} else {
+			s->failures++;
+		}
+		ack = false;
+		break;
+	case XMM626X_CMD_HW_RESET:
+		if (get_unaligned_le32(data) != 0x111001)
+			s->failures++;
+		s->state = SIM_DONE;
+		return;
+	default:
+		sim_fail(s);
+		return;
+	}
+
+	if (ack) {
+		put_unaligned_le16(s->code, reply + 2);
+		sim_reply(s, reply, sizeof(reply));
+		/* the fixed-size data part of the reply, all zero */
+		s->left = fixed;
+	}
+	sim_expect(s, SIM_CMD_HDR, 8);
+}
+
+static void sim_byte_block(struct sim *s)
+{
+	switch (s->state) {
+	case SIM_HELLO:
+		if (memcmp(s->in, "ATAT", 4)) {
+			sim_fail(s);
+			break;
+		}
+		if (s->ignore_hellos) {
+			s->ignore_hellos--;
+			sim_expect(s, SIM_HELLO, 4);
+			break;
+		}
+		sim_reply(s, "\xf0\x12", 2);
+		sim_expect(s, SIM_PSI_HDR, 4);
+		break;
+	case SIM_PSI_HDR:
+		if (s->in[0] != 0x30 || s->in[3] != 0xff ||
+		    get_unaligned_le16(s->in + 1) != XMM626X_PSI_SIZE) {
+			sim_fail(s);
+			break;
+		}
+		s->xor = 0;
+		s->left = XMM626X_PSI_SIZE;
+		sim_expect(s, SIM_PSI, 0);
+		break;
+	case SIM_PSI_CRC:
+		if (s->in[0] != s->xor) {
+			sim_fail(s);
+			break;
+		}
+		sim_reply(s, "0123456789abcdefghijkl", 22);
+		sim_reply(s, "\x01\x01", 2);
+		sim_reply16(s, 0x1234);		/* noise before the ack */
+		sim_reply16(s, 0xaa00);
+		sim_expect(s, SIM_EBL_SIZE, 4);
+		break;
+	case SIM_EBL_SIZE:
+		if (get_unaligned_le32(s->in) != XMM626X_EBL_SIZE) {
+			sim_fail(s);
+			break;
+		}
+		sim_reply16(s, 0xcccc);
+		s->xor = 0;
+		s->left = XMM626X_EBL_SIZE;
+		sim_expect(s, SIM_EBL, 0);
+		break;
+	case SIM_EBL_CRC:
+		if (s->in[0] != s->xor) {
+			sim_fail(s);
+			break;
+		}
+		sim_reply16(s, 0xa551);
+		sim_port_config(s);
+		sim_expect(s, SIM_CMD_HDR, 8);
+		break;
+	case SIM_CMD_HDR:
+		s->code = get_unaligned_le16(s->in + 2);
+		if (xmm626x_cmd_fixed_size(s->code) < 0) {
+			sim_fail(s);
+			break;
+		}
+		sim_expect(s, SIM_CMD_DATA,
+			   xmm626x_cmd_fixed_size(s->code));
+		s->in_have = 8;
+		s->in_want = 8 + xmm626x_cmd_fixed_size(s->code);
+		break;
+	case SIM_CMD_DATA:
+		sim_command(s);
+		break;
+	default:
+		sim_fail(s);
+		break;
+	}
+}
+
+static int sim_write(void *ctx, const void *buf, size_t len)
+{
+	struct sim *s = ctx;
+	const u8 *p = buf;
+	size_t n;
+
+	/* a ROM that is not listening yet: the write itself times out */
+	if (s->state == SIM_HELLO && !s->in_have && s->refuse_hellos) {
+		s->refuse_hellos--;
+		return -ETIMEDOUT;
+	}
+	while (len) {
+		if (s->state == SIM_PSI || s->state == SIM_EBL) {
+			n = min(len, s->left);
+			s->xor ^= xmm626x_xor(p, n);
+			s->left -= n;
+			p += n;
+			len -= n;
+			if (!s->left)
+				sim_expect(s, s->state == SIM_PSI ?
+					   SIM_PSI_CRC : SIM_EBL_CRC, 1);
+			continue;
+		}
+		if (s->state == SIM_DONE || s->state == SIM_FAIL) {
+			s->failures++;
+			return -EIO;
+		}
+		n = min(len, s->in_want - s->in_have);
+		memcpy(s->in + s->in_have, p, n);
+		s->in_have += n;
+		p += n;
+		len -= n;
+		if (s->in_have == s->in_want)
+			sim_byte_block(s);
+	}
+	return 0;
+}
+
+static int sim_read(void *ctx, void *buf, size_t len, unsigned int timeout_ms)
+{
+	struct sim *s = ctx;
+	u8 *p = buf;
+	size_t n;
+
+	/* queued bytes first, then the zero data of a command reply */
+	n = min(len, s->out_have);
+	memcpy(p, s->out, n);
+	memmove(s->out, s->out + n, s->out_have - n);
+	s->out_have -= n;
+	if (n < len) {
+		if (len - n > s->left)
+			return -ETIMEDOUT;
+		memset(p + n, 0, len - n);
+		s->left -= len - n;
+	}
+	return 0;
+}
+
+static const struct xmm626x_boot_ops sim_ops = {
+	.write = sim_write,
+	.read = sim_read,
+};
+
+struct boot_fixture {
+	u8 *image;
+	u8 *nv;
+	struct sim *sim;
+};
+
+static void boot_fixture_init(struct kunit *test, struct boot_fixture *f)
+{
+	size_t i;
+
+	f->image = vmalloc(XMM626X_IMAGE_MIN_SIZE);
+	f->nv = vmalloc(XMM626X_NV_SIZE);
+	f->sim = kunit_kzalloc(test, sizeof(*f->sim), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, f->image);
+	KUNIT_ASSERT_NOT_NULL(test, f->nv);
+	KUNIT_ASSERT_NOT_NULL(test, f->sim);
+	for (i = 0; i < XMM626X_IMAGE_MIN_SIZE; i++)
+		f->image[i] = (i * 7) ^ (i >> 9);
+	for (i = 0; i < XMM626X_NV_SIZE; i++)
+		f->nv[i] = (i * 13) ^ (i >> 11);
+	f->sim->test = test;
+	sim_expect(f->sim, SIM_HELLO, 4);
+}
+
+static void boot_fixture_free(struct boot_fixture *f)
+{
+	vfree(f->image);
+	vfree(f->nv);
+}
+
+static void xmm626x_test_boot(struct kunit *test)
+{
+	static const u16 expect_codes[] = {
+		XMM626X_CMD_PORT_CONFIG, XMM626X_CMD_SEC_START,
+		XMM626X_CMD_SET_ADDRESS,
+	};
+	struct boot_fixture f;
+	struct sim *s;
+	u8 chip = 0;
+	int ret;
+
+	boot_fixture_init(test, &f);
+	s = f.sim;
+	s->ignore_hellos = 3;
+	s->refuse_hellos = 2;
+
+	ret = xmm626x_boot_run(&sim_ops, s, f.image, XMM626X_IMAGE_MIN_SIZE,
+			       f.nv, XMM626X_NV_SIZE, &chip);
+	KUNIT_EXPECT_EQ(test, ret, 0);
+	KUNIT_EXPECT_EQ(test, s->failures, 0U);
+	KUNIT_EXPECT_EQ(test, s->state, SIM_DONE);
+	KUNIT_EXPECT_EQ(test, chip, 0x12);
+	KUNIT_EXPECT_MEMEQ(test, s->codes, expect_codes, sizeof(expect_codes));
+
+	/* everything that was loaded, and only that */
+	KUNIT_EXPECT_EQ(test, s->fw_len, (size_t)XMM626X_FW_SIZE);
+	KUNIT_EXPECT_EQ(test, s->fw_crc,
+			crc32_le(0, f.image + XMM626X_FW_OFFSET,
+				 XMM626X_FW_SIZE));
+	KUNIT_EXPECT_EQ(test, s->nv_len, (size_t)XMM626X_NV_SIZE);
+	KUNIT_EXPECT_EQ(test, s->nv_crc, crc32_le(0, f.nv, XMM626X_NV_SIZE));
+
+	boot_fixture_free(&f);
+}
+
+static void xmm626x_test_boot_args(struct kunit *test)
+{
+	struct boot_fixture f;
+	u8 chip;
+	int ret;
+
+	boot_fixture_init(test, &f);
+	ret = xmm626x_boot_run(&sim_ops, f.sim, f.image,
+			       XMM626X_IMAGE_MIN_SIZE - 1, f.nv,
+			       XMM626X_NV_SIZE, &chip);
+	KUNIT_EXPECT_EQ(test, ret, -EINVAL);
+	ret = xmm626x_boot_run(&sim_ops, f.sim, f.image,
+			       XMM626X_IMAGE_MIN_SIZE, f.nv,
+			       XMM626X_NV_SIZE - 1, &chip);
+	KUNIT_EXPECT_EQ(test, ret, -EINVAL);
+	/* nothing reached the modem */
+	KUNIT_EXPECT_EQ(test, f.sim->state, SIM_HELLO);
+	KUNIT_EXPECT_EQ(test, f.sim->in_have, (size_t)0);
+	boot_fixture_free(&f);
+}
+
+static void xmm626x_test_boot_silent(struct kunit *test)
+{
+	struct boot_fixture f;
+	u8 chip;
+	int ret;
+
+	boot_fixture_init(test, &f);
+	/* a boot ROM that never answers */
+	f.sim->ignore_hellos = 1000;
+	ret = xmm626x_boot_run(&sim_ops, f.sim, f.image,
+			       XMM626X_IMAGE_MIN_SIZE, f.nv,
+			       XMM626X_NV_SIZE, &chip);
+	KUNIT_EXPECT_EQ(test, ret, -ETIMEDOUT);
+	/* it gave up after a bounded number of tries */
+	KUNIT_EXPECT_EQ(test, f.sim->ignore_hellos, 1000U - 50U);
+	KUNIT_EXPECT_EQ(test, f.sim->failures, 0U);
+	boot_fixture_free(&f);
+}
+
+static void xmm626x_test_boot_deaf(struct kunit *test)
+{
+	struct boot_fixture f;
+	u8 chip;
+	int ret;
+
+	boot_fixture_init(test, &f);
+	/* a boot ROM whose endpoint never takes the hello */
+	f.sim->refuse_hellos = 1000;
+	ret = xmm626x_boot_run(&sim_ops, f.sim, f.image,
+			       XMM626X_IMAGE_MIN_SIZE, f.nv,
+			       XMM626X_NV_SIZE, &chip);
+	KUNIT_EXPECT_EQ(test, ret, -ETIMEDOUT);
+	KUNIT_EXPECT_EQ(test, f.sim->refuse_hellos, 1000U - 50U);
+	KUNIT_EXPECT_EQ(test, f.sim->state, SIM_HELLO);
+	boot_fixture_free(&f);
+}
+
+static struct kunit_case samsung_modem_cases[] = {
+	KUNIT_CASE(sipc4_test_encode_fmt),
+	KUNIT_CASE(sipc4_test_encode_rfs),
+	KUNIT_CASE(sipc4_test_encode_reject),
+	KUNIT_CASE(sipc4_test_rx_whole),
+	KUNIT_CASE(sipc4_test_rx_bytewise),
+	KUNIT_CASE(sipc4_test_rx_resync),
+	KUNIT_CASE(sipc4_test_rx_wrong_end_is_start),
+	KUNIT_CASE(sipc4_test_rx_fragments),
+	KUNIT_CASE(sipc4_test_rx_rfs),
+	KUNIT_CASE(sipc4_test_rx_oversize),
+	KUNIT_CASE(xmm626x_test_checksum),
+	KUNIT_CASE(xmm626x_test_whitelist),
+	KUNIT_CASE(xmm626x_test_cmd_layout),
+	KUNIT_CASE(xmm626x_test_boot),
+	KUNIT_CASE(xmm626x_test_boot_args),
+	KUNIT_CASE(xmm626x_test_boot_silent),
+	KUNIT_CASE(xmm626x_test_boot_deaf),
+	{ }
+};
+
+static struct kunit_suite samsung_modem_suite = {
+	.name = "samsung-modem",
+	.test_cases = samsung_modem_cases,
+};
+
+kunit_test_suite(samsung_modem_suite);
+
+MODULE_DESCRIPTION("KUnit tests for the Samsung modem framing and boot");
+MODULE_LICENSE("GPL");

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config WWAN_SAMSUNG_XMM626X
+	tristate "Intel XMM626x modem on a Samsung HSIC link"
+	depends on USB && OF && GPIOLIB
+	select CRC32
+	help
+	  Driver for the Intel XMM6260 modem as wired in the Samsung
+	  Galaxy S II (GT-I9100). It powers the modem, sends it the
+	  firmware and the NV data through the boot ROM, and exposes the
+	  control and remote file system channels as WWAN ports of type
+	  SIPC and SIPC_RFS.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called samsung_xmm626x.
+
+config WWAN_SAMSUNG_KUNIT_TEST
+	tristate "KUnit tests for the Samsung modem drivers" if !KUNIT_ALL_TESTS
+	depends on KUNIT && WWAN_SAMSUNG_XMM626X
+	default KUNIT_ALL_TESTS
+	help
+	  Tests for the Samsung IPC 4 framing and the XMM626x boot ROM
+	  protocol. The framing tests feed whole, split, damaged and
+	  fragmented frames to the receiver. The boot tests check that
+	  only the allowed commands and load addresses can be built, and
+	  run the whole boot sequence against a simulated boot ROM that
+	  checks every byte it receives.
+
+	  If unsure, say N.
