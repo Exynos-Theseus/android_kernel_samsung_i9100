@@ -183,6 +183,11 @@ struct m5mols_version {
  * @wdr: wide dynamic range control
  * @stabilization: image stabilization control
  * @jpeg_quality: JPEG compression quality control
+ * @focus_auto: continuous auto focus control
+ * @af_start: single auto focus start control
+ * @af_stop: auto focus stop control
+ * @af_status: auto focus status control
+ * @af_range: auto focus range control
  * @set_power: optional power callback to the board code
  * @reset: GPIO driving the reset pin of M-5MOLS
  * @lock: mutex protecting the structure fields below
@@ -195,9 +200,11 @@ struct m5mols_version {
  * @isp_ready: 1 when the ISP controller has completed booting
  * @power: current sensor's power status
  * @ctrl_sync: 1 when the control handler state is restored in H/W
+ * @af_started: 1 when a single auto focus ran since the last stop
  * @streaming: 1 while the ISP outputs frames
  * @resolution:	register value for current resolution
  * @mode: register value for current operation mode
+ * @af_mode: AF mode register value last written, or M5MOLS_AF_MODE_UNKNOWN
  */
 #define M5MOLS_NUM_SUPPLIES	6
 
@@ -232,6 +239,13 @@ struct m5mols_info {
 	struct v4l2_ctrl *stabilization;
 	struct v4l2_ctrl *jpeg_quality;
 
+	/* auto focus, created only when the firmware has an AF algorithm */
+	struct v4l2_ctrl *focus_auto;
+	struct v4l2_ctrl *af_start;
+	struct v4l2_ctrl *af_stop;
+	struct v4l2_ctrl *af_status;
+	struct v4l2_ctrl *af_range;
+
 	int (*set_power)(struct device *dev, int on);
 	struct gpio_desc *reset;
 	struct clk *mclk;
@@ -248,10 +262,12 @@ struct m5mols_info {
 	unsigned int isp_ready:1;
 	unsigned int power:1;
 	unsigned int ctrl_sync:1;
+	unsigned int af_started:1;
 	unsigned int streaming:1;
 
 	u8 resolution;
 	u8 mode;
+	u8 af_mode;
 };
 
 #define is_available_af(__info)	(__info->ver.af)
@@ -297,6 +313,8 @@ int m5mols_busy_wait(struct v4l2_subdev *sd, u32 reg, u32 value, u32 mask,
 /* ISP state transition timeout, in ms */
 #define M5MOLS_MODE_CHANGE_TIMEOUT	200
 #define M5MOLS_BUSY_WAIT_DEF_TIMEOUT	250
+#define M5MOLS_AF_MODE_TIMEOUT		1000
+#define M5MOLS_AF_MODE_UNKNOWN		0xff
 
 /*
  * Mode operation of the M-5MOLS

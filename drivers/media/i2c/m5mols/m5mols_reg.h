@@ -281,7 +281,9 @@
 #define AF_MODE			I2C_REG(CAT_LENS, 0x01, 1)
 #define REG_AF_NORMAL		0x00	/* Normal AF, one time */
 #define REG_AF_MACRO		0x01	/* Macro AF, one time */
-#define REG_AF_POWEROFF		0x07
+#define REG_AF_CONTINUOUS	0x02
+#define REG_AF_INFINITY		0x06
+#define REG_AF_POWEROFF		0x07	/* Park the lens (soft landing) */
 
 #define AF_EXECUTE		I2C_REG(CAT_LENS, 0x02, 1)
 #define REG_AF_STOP		0x00
@@ -293,6 +295,7 @@
 #define REG_AF_SUCCESS		0x02
 #define REG_AF_IDLE		0x04
 #define REG_AF_BUSY		0x05
+#define REG_AF_BUSY_MASK	0x01	/* The lens is still moving */
 
 #define AF_VERSION		I2C_REG(CAT_LENS, 0x0a, 1)
 

@@ -397,6 +397,111 @@ static int m5mols_set_stabilization(struct m5mols_info *info, int val)
 	return m5mols_write(sd, AE_EV_PRESET_CAPTURE, evp);
 }
 
+/* AF_MODE for each V4L2_CID_AUTO_FOCUS_RANGE value */
+static const u8 m5mols_af_range[] = {
+	[V4L2_AUTO_FOCUS_RANGE_AUTO]		= REG_AF_NORMAL,
+	[V4L2_AUTO_FOCUS_RANGE_NORMAL]		= REG_AF_NORMAL,
+	[V4L2_AUTO_FOCUS_RANGE_MACRO]		= REG_AF_MACRO,
+	[V4L2_AUTO_FOCUS_RANGE_INFINITY]	= REG_AF_INFINITY,
+};
+
+/*
+ * Selecting an AF mode first moves the lens to the start position of that
+ * mode. The ISP reports the move in progress in the AF status register.
+ * Write the mode only when it changes, the move takes up to a second.
+ */
+static int m5mols_set_af_mode(struct m5mols_info *info, u8 mode)
+{
+	int ret;
+
+	if (info->af_mode == mode)
+		return 0;
+
+	ret = m5mols_write(&info->sd, AF_MODE, mode);
+	if (!ret)
+		ret = m5mols_busy_wait(&info->sd, AF_STATUS, 0,
+				       REG_AF_BUSY_MASK,
+				       M5MOLS_AF_MODE_TIMEOUT);
+	info->af_mode = ret ? M5MOLS_AF_MODE_UNKNOWN : mode;
+	v4l2_dbg(1, m5mols_debug, &info->sd, "AF mode 0x%02x: %d\n", mode, ret);
+	return ret;
+}
+
+/* Continuous AF reports REG_AF_BUSY for as long as it runs */
+static int m5mols_af_wait_stopped(struct m5mols_info *info)
+{
+	unsigned long end = jiffies + msecs_to_jiffies(M5MOLS_AF_MODE_TIMEOUT);
+	u8 status;
+	int ret;
+
+	do {
+		ret = m5mols_read_u8(&info->sd, AF_STATUS, &status);
+		if (ret)
+			return ret;
+		if (status != REG_AF_BUSY)
+			return 0;
+		usleep_range(5000, 10000);
+	} while (time_is_after_jiffies(end));
+
+	return -EBUSY;
+}
+
+static int m5mols_af_stop(struct m5mols_info *info)
+{
+	info->af_started = 0;
+	return m5mols_write(&info->sd, AF_EXECUTE, REG_AF_STOP);
+}
+
+static int m5mols_af_single(struct m5mols_info *info)
+{
+	int ret;
+
+	if (info->focus_auto->val)
+		return -EBUSY;
+
+	ret = m5mols_set_af_mode(info, m5mols_af_range[info->af_range->val]);
+	if (!ret)
+		ret = m5mols_write(&info->sd, AF_EXECUTE, REG_AF_EXE_AUTO);
+	info->af_started = !ret;
+	return ret;
+}
+
+static int m5mols_af_continuous(struct m5mols_info *info, bool enable)
+{
+	int ret;
+
+	if (enable) {
+		info->af_started = 0;
+		ret = m5mols_set_af_mode(info, REG_AF_CONTINUOUS);
+		if (!ret)
+			ret = m5mols_write(&info->sd, AF_EXECUTE,
+					   REG_AF_EXE_CAF);
+		return ret;
+	}
+
+	/* The next single auto focus selects its own mode */
+	ret = m5mols_af_stop(info);
+	if (!ret)
+		ret = m5mols_af_wait_stopped(info);
+	return ret;
+}
+
+/*
+ * The ISP reports bit 0 set while the lens moves, REG_AF_SUCCESS when a
+ * single auto focus found the focus and REG_AF_FAIL both when it did not
+ * and before any auto focus ran.
+ */
+static u32 m5mols_af_status(struct m5mols_info *info, u8 status)
+{
+	if (status & REG_AF_BUSY_MASK)
+		return V4L2_AUTO_FOCUS_STATUS_BUSY;
+	if (status == REG_AF_SUCCESS)
+		return V4L2_AUTO_FOCUS_STATUS_REACHED;
+	if (status == REG_AF_FAIL && info->af_started)
+		return V4L2_AUTO_FOCUS_STATUS_FAILED;
+	return V4L2_AUTO_FOCUS_STATUS_IDLE;
+}
+
 static int m5mols_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct v4l2_subdev *sd = to_sd(ctrl);
@@ -437,6 +542,14 @@ static int m5mols_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 		ret = m5mols_read_u8(sd, AF_EXECUTE, &status);
 		if (!status)
 			info->lock_3a->val |= V4L2_LOCK_EXPOSURE;
+		break;
+
+	case V4L2_CID_AUTO_FOCUS_STATUS:
+		ret = m5mols_read_u8(sd, AF_STATUS, &status);
+		if (ret)
+			return ret;
+		v4l2_dbg(1, m5mols_debug, sd, "AF status 0x%02x\n", status);
+		ctrl->val = m5mols_af_status(info, status);
 		break;
 	}
 
@@ -509,6 +622,22 @@ static int m5mols_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_JPEG_COMPRESSION_QUALITY:
 		ret = m5mols_write(sd, CAPP_JPEG_RATIO, ctrl->val);
 		break;
+
+	case V4L2_CID_FOCUS_AUTO:
+		ret = m5mols_af_continuous(info, ctrl->val);
+		break;
+
+	case V4L2_CID_AUTO_FOCUS_START:
+		ret = m5mols_af_single(info);
+		break;
+
+	case V4L2_CID_AUTO_FOCUS_STOP:
+		ret = info->focus_auto->val ? -EBUSY : m5mols_af_stop(info);
+		break;
+
+	case V4L2_CID_AUTO_FOCUS_RANGE:
+		/* Applied when the next auto focus starts */
+		break;
 	}
 
 	if (ret == 0 && info->mode != last_mode)
@@ -547,7 +676,7 @@ int m5mols_init_controls(struct v4l2_subdev *sd)
 		return ret;
 
 	zoom_step = is_manufacturer(info, REG_SAMSUNG_OPTICS) ? 31 : 1;
-	v4l2_ctrl_handler_init(&info->handle, 20);
+	v4l2_ctrl_handler_init(&info->handle, 25);
 
 	info->auto_wb = v4l2_ctrl_new_std_menu(&info->handle,
 			&m5mols_ctrl_ops, V4L2_CID_AUTO_N_PRESET_WHITE_BALANCE,
@@ -601,6 +730,31 @@ int m5mols_init_controls(struct v4l2_subdev *sd)
 	info->lock_3a = v4l2_ctrl_new_std(&info->handle, &m5mols_ctrl_ops,
 			V4L2_CID_3A_LOCK, 0, 0x7, 0, 0);
 
+	if (is_available_af(info)) {
+		struct v4l2_ctrl_handler *hdl = &info->handle;
+		const struct v4l2_ctrl_ops *ops = &m5mols_ctrl_ops;
+
+		info->focus_auto = v4l2_ctrl_new_std(hdl, ops,
+						     V4L2_CID_FOCUS_AUTO,
+						     0, 1, 1, 0);
+		info->af_start = v4l2_ctrl_new_std(hdl, ops,
+						   V4L2_CID_AUTO_FOCUS_START,
+						   0, 0, 0, 0);
+		info->af_stop = v4l2_ctrl_new_std(hdl, ops,
+						  V4L2_CID_AUTO_FOCUS_STOP,
+						  0, 0, 0, 0);
+		info->af_status = v4l2_ctrl_new_std(hdl, ops,
+						    V4L2_CID_AUTO_FOCUS_STATUS,
+						    0, V4L2_AUTO_FOCUS_STATUS_BUSY |
+						    V4L2_AUTO_FOCUS_STATUS_REACHED |
+						    V4L2_AUTO_FOCUS_STATUS_FAILED,
+						    0, 0);
+		info->af_range = v4l2_ctrl_new_std_menu(hdl, ops,
+							V4L2_CID_AUTO_FOCUS_RANGE,
+							V4L2_AUTO_FOCUS_RANGE_INFINITY,
+							0, V4L2_AUTO_FOCUS_RANGE_AUTO);
+	}
+
 	if (info->handle.error) {
 		int ret = info->handle.error;
 		v4l2_err(sd, "Failed to initialize controls: %d\n", ret);
@@ -614,10 +768,17 @@ int m5mols_init_controls(struct v4l2_subdev *sd)
 	v4l2_ctrl_auto_cluster(2, &info->auto_iso, 0, false);
 
 	info->lock_3a->flags |= V4L2_CTRL_FLAG_VOLATILE;
+	if (is_available_af(info))
+		info->af_status->flags |= V4L2_CTRL_FLAG_VOLATILE;
 
 	m5mols_set_ctrl_mode(info->auto_exposure, REG_PARAMETER);
 	m5mols_set_ctrl_mode(info->auto_wb, REG_PARAMETER);
 	m5mols_set_ctrl_mode(info->colorfx, REG_MONITOR);
+	if (is_available_af(info)) {
+		m5mols_set_ctrl_mode(info->focus_auto, REG_MONITOR);
+		m5mols_set_ctrl_mode(info->af_start, REG_MONITOR);
+		m5mols_set_ctrl_mode(info->af_stop, REG_MONITOR);
+	}
 
 	sd->ctrl_handler = &info->handle;
 

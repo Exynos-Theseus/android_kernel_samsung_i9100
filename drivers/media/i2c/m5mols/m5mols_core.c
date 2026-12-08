@@ -872,6 +872,8 @@ static int m5mols_fw_start(struct v4l2_subdev *sd)
 		return ret;
 
 	info->isp_ready = 1;
+	info->af_mode = M5MOLS_AF_MODE_UNKNOWN;
+	info->af_started = 0;
 
 	ret = m5mols_get_version(sd);
 	if (ret)
