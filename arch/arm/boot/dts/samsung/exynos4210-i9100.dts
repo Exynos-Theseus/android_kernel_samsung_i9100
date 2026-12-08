@@ -241,6 +241,20 @@
 		};
 	};
 
+	modem {
+		compatible = "intel,xmm6260";
+		firmware-name = "samsung/i9100/modem.bin";
+		power-gpios = <&gpc1 1 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpx1 4 GPIO_ACTIVE_LOW>;
+		reset-request-gpios = <&gpy4 6 GPIO_ACTIVE_LOW>;
+		host-active-gpios = <&gpy4 2 GPIO_ACTIVE_HIGH>;
+		link-active-gpios = <&gpy3 5 GPIO_ACTIVE_HIGH>;
+		modem-wakeup-gpios = <&gpx1 0 GPIO_ACTIVE_HIGH>;
+		modem-active-gpios = <&gpx1 6 GPIO_ACTIVE_HIGH>;
+		crash-dump-gpios = <&gpx1 2 GPIO_ACTIVE_HIGH>;
+		host-wakeup-gpios = <&gpx1 1 GPIO_ACTIVE_HIGH>;
+	};
+
 	spi-3 {
 		compatible = "spi-gpio";
 		#address-cells = <1>;
@@ -377,8 +391,9 @@
 &ehci {
 	status = "okay";
 
-	phys = <&exynos_usbphy 1>;
-	phy-names = "host";
+	/* the modem sits on one of the HSIC ports */
+	phys = <&exynos_usbphy 1>, <&exynos_usbphy 2>, <&exynos_usbphy 3>;
+	phy-names = "host", "hsic0", "hsic1";
 };
 
 &exynos_usbphy {
