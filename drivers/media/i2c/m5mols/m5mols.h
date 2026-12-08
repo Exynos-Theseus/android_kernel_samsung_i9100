@@ -12,8 +12,10 @@
 #ifndef M5MOLS_H
 #define M5MOLS_H
 
+#include <linux/clk.h>
 #include <linux/sizes.h>
 #include <linux/gpio/consumer.h>
+#include <linux/regulator/consumer.h>
 #include <media/v4l2-subdev.h>
 #include "m5mols_reg.h"
 
@@ -187,6 +189,8 @@ struct m5mols_version {
  * @ffmt: current fmt according to resolution type
  * @res_type: current resolution type
  * @ver: information of the version
+ * @mclk: the master clock, if it comes from the device tree
+ * @supplies: the supply regulators, in power-on order
  * @cap: the capture mode attributes
  * @isp_ready: 1 when the ISP controller has completed booting
  * @power: current sensor's power status
@@ -194,6 +198,8 @@ struct m5mols_version {
  * @resolution:	register value for current resolution
  * @mode: register value for current operation mode
  */
+#define M5MOLS_NUM_SUPPLIES	6
+
 struct m5mols_info {
 	const struct m5mols_platform_data *pdata;
 	struct v4l2_subdev sd;
@@ -227,6 +233,8 @@ struct m5mols_info {
 
 	int (*set_power)(struct device *dev, int on);
 	struct gpio_desc *reset;
+	struct clk *mclk;
+	struct regulator_bulk_data supplies[M5MOLS_NUM_SUPPLIES];
 
 	struct mutex lock;
 

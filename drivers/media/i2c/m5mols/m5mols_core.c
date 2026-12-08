@@ -9,7 +9,9 @@
  * Author: Dongsoo Nathaniel Kim <dongsoo45.kim@samsung.com>
  */
 
+#include <linux/clk.h>
 #include <linux/i2c.h>
+#include <linux/mod_devicetable.h>
 #include <linux/slab.h>
 #include <linux/irq.h>
 #include <linux/interrupt.h>
@@ -18,6 +20,8 @@
 #include <linux/regulator/consumer.h>
 #include <linux/videodev2.h>
 #include <linux/module.h>
+#include <linux/property.h>
+#include <media/v4l2-async.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-subdev.h>
@@ -32,22 +36,23 @@ module_param(m5mols_debug, int, 0644);
 #define MODULE_NAME		"M5MOLS"
 #define M5MOLS_I2C_CHECK_RETRY	500
 
-/* The regulator consumer names for external voltage regulators */
-static struct regulator_bulk_data supplies[] = {
-	{
-		.supply = "core",	/* ARM core power, 1.2V */
-	}, {
-		.supply	= "dig_18",	/* digital power 1, 1.8V */
-	}, {
-		.supply	= "d_sensor",	/* sensor power 1, 1.8V */
-	}, {
-		.supply	= "dig_28",	/* digital power 2, 2.8V */
-	}, {
-		.supply	= "a_sensor",	/* analog power */
-	}, {
-		.supply	= "dig_12",	/* digital power 3, 1.2V */
-	},
+/*
+ * The regulator consumer names for external voltage regulators, in the
+ * order they are turned on, and the time to wait after each one.
+ */
+static const struct {
+	const char *name;
+	unsigned int delay_us;
+} m5mols_supplies[M5MOLS_NUM_SUPPLIES] = {
+	{ "core",	0 },	/* ARM core power, 1.2V */
+	{ "dig_12",	120 },	/* digital power 3, 1.2V */
+	{ "a_sensor",	160 },	/* analog power */
+	{ "dig_28",	7000 },	/* digital power 2, 2.8V */
+	{ "dig_18",	120 },	/* digital power 1, 1.8V */
+	{ "d_sensor",	30 },	/* sensor power 1, 1.8V */
 };
+
+#define M5MOLS_MCLK_RATE	24000000
 
 static struct v4l2_mbus_framefmt m5mols_default_ffmt[M5MOLS_RESTYPE_MAX] = {
 	[M5MOLS_RESTYPE_MONITOR] = {
@@ -760,6 +765,29 @@ static const struct v4l2_subdev_video_ops m5mols_video_ops = {
 	.s_stream	= m5mols_s_stream,
 };
 
+static void m5mols_supplies_off(struct m5mols_info *info, unsigned int count)
+{
+	while (count--)
+		regulator_disable(info->supplies[count].consumer);
+}
+
+static int m5mols_supplies_on(struct m5mols_info *info)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < M5MOLS_NUM_SUPPLIES; i++) {
+		ret = regulator_enable(info->supplies[i].consumer);
+		if (ret) {
+			m5mols_supplies_off(info, i);
+			return ret;
+		}
+		fsleep(m5mols_supplies[i].delay_us);
+	}
+
+	return 0;
+}
+
 static int m5mols_sensor_power(struct m5mols_info *info, bool enable)
 {
 	struct v4l2_subdev *sd = &info->sd;
@@ -776,32 +804,40 @@ static int m5mols_sensor_power(struct m5mols_info *info, bool enable)
 				return ret;
 		}
 
-		ret = regulator_bulk_enable(ARRAY_SIZE(supplies), supplies);
+		ret = m5mols_supplies_on(info);
 		if (ret) {
 			if (info->set_power)
 				info->set_power(&client->dev, 0);
 			return ret;
 		}
 
+		ret = clk_prepare_enable(info->mclk);
+		if (ret) {
+			m5mols_supplies_off(info, M5MOLS_NUM_SUPPLIES);
+			if (info->set_power)
+				info->set_power(&client->dev, 0);
+			return ret;
+		}
+		fsleep(70);
+
 		gpiod_set_value(info->reset, 0);
+		fsleep(4000);
 		info->power = 1;
 
 		return ret;
 	}
 
-	ret = regulator_bulk_disable(ARRAY_SIZE(supplies), supplies);
-	if (ret)
-		return ret;
+	gpiod_set_value(info->reset, 1);
+	clk_disable_unprepare(info->mclk);
+	m5mols_supplies_off(info, M5MOLS_NUM_SUPPLIES);
 
 	if (info->set_power)
 		info->set_power(&client->dev, 0);
 
-	gpiod_set_value(info->reset, 1);
-
 	info->isp_ready = 0;
 	info->power = 0;
 
-	return ret;
+	return 0;
 }
 
 /**
@@ -946,12 +982,9 @@ static int m5mols_probe(struct i2c_client *client)
 	const struct m5mols_platform_data *pdata = client->dev.platform_data;
 	struct m5mols_info *info;
 	struct v4l2_subdev *sd;
+	u32 rate = M5MOLS_MCLK_RATE;
+	unsigned int i;
 	int ret;
-
-	if (pdata == NULL) {
-		dev_err(&client->dev, "No platform data\n");
-		return -EINVAL;
-	}
 
 	if (!client->irq) {
 		dev_err(&client->dev, "Interrupt not assigned\n");
@@ -970,13 +1003,28 @@ static int m5mols_probe(struct i2c_client *client)
 	gpiod_set_consumer_name(info->reset, "M5MOLS_NRST");
 
 	info->pdata = pdata;
-	info->set_power	= pdata->set_power;
+	if (pdata)
+		info->set_power	= pdata->set_power;
 
-	ret = devm_regulator_bulk_get(&client->dev, ARRAY_SIZE(supplies),
-				      supplies);
+	for (i = 0; i < M5MOLS_NUM_SUPPLIES; i++)
+		info->supplies[i].supply = m5mols_supplies[i].name;
+	ret = devm_regulator_bulk_get(&client->dev, M5MOLS_NUM_SUPPLIES,
+				      info->supplies);
 	if (ret) {
 		dev_err(&client->dev, "Failed to get regulators: %d\n", ret);
 		return ret;
+	}
+
+	info->mclk = devm_clk_get_optional(&client->dev, "mclk");
+	if (IS_ERR(info->mclk))
+		return dev_err_probe(&client->dev, PTR_ERR(info->mclk),
+				     "Failed to get mclk\n");
+	if (info->mclk) {
+		device_property_read_u32(&client->dev, "clock-frequency", &rate);
+		ret = clk_set_rate(info->mclk, rate);
+		if (ret)
+			return dev_err_probe(&client->dev, ret,
+					     "Failed to set mclk rate\n");
 	}
 
 	sd = &info->sd;
@@ -1013,9 +1061,15 @@ static int m5mols_probe(struct i2c_client *client)
 	if (!ret)
 		ret = m5mols_init_controls(sd);
 
-	ret = m5mols_sensor_power(info, false);
+	m5mols_sensor_power(info, false);
+	if (ret)
+		goto error;
+
+	ret = v4l2_async_register_subdev(sd);
 	if (!ret)
 		return 0;
+
+	v4l2_ctrl_handler_free(sd->ctrl_handler);
 error:
 	media_entity_cleanup(&sd->entity);
 	return ret;
@@ -1025,7 +1079,7 @@ static void m5mols_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 
-	v4l2_device_unregister_subdev(sd);
+	v4l2_async_unregister_subdev(sd);
 	v4l2_ctrl_handler_free(sd->ctrl_handler);
 	media_entity_cleanup(&sd->entity);
 }
@@ -1036,9 +1090,16 @@ static const struct i2c_device_id m5mols_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, m5mols_id);
 
+static const struct of_device_id m5mols_of_match[] = {
+	{ .compatible = "fujitsu,m5mols" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, m5mols_of_match);
+
 static struct i2c_driver m5mols_i2c_driver = {
 	.driver = {
 		.name	= MODULE_NAME,
+		.of_match_table = m5mols_of_match,
 	},
 	.probe		= m5mols_probe,
 	.remove		= m5mols_remove,
