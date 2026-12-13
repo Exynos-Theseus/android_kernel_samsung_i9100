@@ -67,4 +67,29 @@ int xmm626x_boot_run(const struct xmm626x_boot_ops *ops, void *ctx,
 		     const u8 *image, size_t image_len,
 		     const u8 *nv, size_t nv_len, u8 *chip_id);
 
+/* Time between HW_RESET and dropping LINK_ACTIVE */
+#define XMM626X_RELINK_SETTLE_MS	300
+/* Time between HOST_WAKEUP going low and raising LINK_ACTIVE again */
+#define XMM626X_RELINK_START_MS		500
+
+/**
+ * struct xmm626x_link_ops - HSIC link control around HW_RESET
+ * @link_active: drive the LINK_ACTIVE line
+ * @wait_wakeup_low: wait up to @timeout_ms for HOST_WAKEUP to drop;
+ *		     -ETIMEDOUT if it stayed high
+ * @sleep: sleep for @ms milliseconds
+ * @host_stop: take the HSIC port down, or nothing (may be NULL)
+ * @host_start: bring the HSIC port back with a fresh link
+ */
+struct xmm626x_link_ops {
+	void (*link_active)(void *ctx, bool on);
+	int (*wait_wakeup_low)(void *ctx, unsigned int timeout_ms);
+	void (*sleep)(void *ctx, unsigned int ms);
+	int (*host_stop)(void *ctx);
+	int (*host_start)(void *ctx);
+};
+
+int xmm626x_relink_run(const struct xmm626x_link_ops *ops, void *ctx,
+		       unsigned int wake_timeout_ms);
+
 #endif

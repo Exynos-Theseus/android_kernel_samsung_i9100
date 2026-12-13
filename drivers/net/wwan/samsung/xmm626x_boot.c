@@ -351,3 +351,38 @@ int xmm626x_boot_run(const struct xmm626x_boot_ops *ops, void *ctx,
 	return ret;
 }
 EXPORT_SYMBOL_GPL(xmm626x_boot_run);
+
+/**
+ * xmm626x_relink_run() - bring the HSIC link back after HW_RESET
+ * @ops: link control
+ * @ctx: passed to @ops
+ * @wake_timeout_ms: how long the firmware may keep HOST_WAKEUP high
+ *
+ * The firmware starts on the same port once the boot ROM has taken
+ * HW_RESET. LINK_ACTIVE goes low, the port is taken down, the firmware
+ * is given time to start (it drops HOST_WAKEUP when it is ready),
+ * LINK_ACTIVE goes high again and only then is the port brought back.
+ * A firmware that keeps HOST_WAKEUP high is not fatal here: the caller
+ * still waits for the main device to appear.
+ *
+ * Return: 0, or the error of @host_stop or @host_start. LINK_ACTIVE
+ * stays low if the port could not be taken down.
+ */
+int xmm626x_relink_run(const struct xmm626x_link_ops *ops, void *ctx,
+		       unsigned int wake_timeout_ms)
+{
+	int ret;
+
+	ops->sleep(ctx, XMM626X_RELINK_SETTLE_MS);
+	ops->link_active(ctx, false);
+	if (ops->host_stop) {
+		ret = ops->host_stop(ctx);
+		if (ret)
+			return ret;
+	}
+	ops->wait_wakeup_low(ctx, wake_timeout_ms);
+	ops->sleep(ctx, XMM626X_RELINK_START_MS);
+	ops->link_active(ctx, true);
+	return ops->host_start(ctx);
+}
+EXPORT_SYMBOL_GPL(xmm626x_relink_run);

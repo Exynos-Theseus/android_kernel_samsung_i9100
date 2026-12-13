@@ -699,6 +699,133 @@ static void xmm626x_test_boot_deaf(struct kunit *test)
 	boot_fixture_free(&f);
 }
 
+/* ---- HSIC relink after HW_RESET ---- */
+
+enum link_event {
+	EV_LA_LOW = 1,
+	EV_LA_HIGH,
+	EV_STOP,
+	EV_WAIT,
+	EV_START,
+	EV_SLEEP,	/* followed by the time in the next entry */
+};
+
+struct link_sim {
+	int ev[16];
+	unsigned int n;
+	bool wakeup_stuck;
+	int stop_ret, start_ret;
+	unsigned int wait_timeout;
+};
+
+static void link_log(struct link_sim *l, int ev)
+{
+	if (l->n < ARRAY_SIZE(l->ev))
+		l->ev[l->n++] = ev;
+}
+
+static void link_sim_active(void *ctx, bool on)
+{
+	link_log(ctx, on ? EV_LA_HIGH : EV_LA_LOW);
+}
+
+static int link_sim_wait(void *ctx, unsigned int timeout_ms)
+{
+	struct link_sim *l = ctx;
+
+	l->wait_timeout = timeout_ms;
+	link_log(l, EV_WAIT);
+	return l->wakeup_stuck ? -ETIMEDOUT : 0;
+}
+
+static void link_sim_sleep(void *ctx, unsigned int ms)
+{
+	link_log(ctx, EV_SLEEP);
+	link_log(ctx, ms);
+}
+
+static int link_sim_stop(void *ctx)
+{
+	struct link_sim *l = ctx;
+
+	link_log(l, EV_STOP);
+	return l->stop_ret;
+}
+
+static int link_sim_start(void *ctx)
+{
+	struct link_sim *l = ctx;
+
+	link_log(l, EV_START);
+	return l->start_ret;
+}
+
+static const struct xmm626x_link_ops link_sim_ops = {
+	.link_active = link_sim_active,
+	.wait_wakeup_low = link_sim_wait,
+	.sleep = link_sim_sleep,
+	.host_stop = link_sim_stop,
+	.host_start = link_sim_start,
+};
+
+static const int link_expect_full[] = {
+	EV_SLEEP, XMM626X_RELINK_SETTLE_MS, EV_LA_LOW, EV_STOP, EV_WAIT,
+	EV_SLEEP, XMM626X_RELINK_START_MS, EV_LA_HIGH, EV_START,
+};
+
+static void xmm626x_test_relink(struct kunit *test)
+{
+	struct link_sim l = { };
+
+	KUNIT_EXPECT_EQ(test, xmm626x_relink_run(&link_sim_ops, &l, 1234), 0);
+	KUNIT_EXPECT_EQ(test, l.wait_timeout, 1234U);
+	KUNIT_ASSERT_EQ(test, l.n, (unsigned int)ARRAY_SIZE(link_expect_full));
+	KUNIT_EXPECT_MEMEQ(test, l.ev, link_expect_full,
+			   sizeof(link_expect_full));
+}
+
+static void xmm626x_test_relink_no_stop(struct kunit *test)
+{
+	/* the PHY reset path has nothing to take down first */
+	static const int expect[] = {
+		EV_SLEEP, XMM626X_RELINK_SETTLE_MS, EV_LA_LOW, EV_WAIT,
+		EV_SLEEP, XMM626X_RELINK_START_MS, EV_LA_HIGH, EV_START,
+	};
+	struct xmm626x_link_ops ops = link_sim_ops;
+	struct link_sim l = { };
+
+	ops.host_stop = NULL;
+	KUNIT_EXPECT_EQ(test, xmm626x_relink_run(&ops, &l, 10), 0);
+	KUNIT_ASSERT_EQ(test, l.n, (unsigned int)ARRAY_SIZE(expect));
+	KUNIT_EXPECT_MEMEQ(test, l.ev, expect, sizeof(expect));
+}
+
+static void xmm626x_test_relink_errors(struct kunit *test)
+{
+	struct link_sim l = { };
+
+	/* HOST_WAKEUP stuck high: carry on, the caller times out later */
+	l.wakeup_stuck = true;
+	KUNIT_EXPECT_EQ(test, xmm626x_relink_run(&link_sim_ops, &l, 10), 0);
+	KUNIT_EXPECT_MEMEQ(test, l.ev, link_expect_full,
+			   sizeof(link_expect_full));
+
+	/* the port could not be brought back: report it */
+	memset(&l, 0, sizeof(l));
+	l.start_ret = -EIO;
+	KUNIT_EXPECT_EQ(test, xmm626x_relink_run(&link_sim_ops, &l, 10), -EIO);
+	KUNIT_EXPECT_EQ(test, l.n, (unsigned int)ARRAY_SIZE(link_expect_full));
+
+	/* the port could not be taken down: stop, LINK_ACTIVE stays low */
+	memset(&l, 0, sizeof(l));
+	l.stop_ret = -EBUSY;
+	KUNIT_EXPECT_EQ(test, xmm626x_relink_run(&link_sim_ops, &l, 10),
+			-EBUSY);
+	KUNIT_EXPECT_EQ(test, l.n, 4U);
+	KUNIT_EXPECT_EQ(test, l.ev[l.n - 1], EV_STOP);
+	KUNIT_EXPECT_EQ(test, l.ev[l.n - 2], EV_LA_LOW);
+}
+
 static struct kunit_case samsung_modem_cases[] = {
 	KUNIT_CASE(sipc4_test_encode_fmt),
 	KUNIT_CASE(sipc4_test_encode_rfs),
@@ -717,6 +844,9 @@ static struct kunit_case samsung_modem_cases[] = {
 	KUNIT_CASE(xmm626x_test_boot_args),
 	KUNIT_CASE(xmm626x_test_boot_silent),
 	KUNIT_CASE(xmm626x_test_boot_deaf),
+	KUNIT_CASE(xmm626x_test_relink),
+	KUNIT_CASE(xmm626x_test_relink_no_stop),
+	KUNIT_CASE(xmm626x_test_relink_errors),
 	{ }
 };
 

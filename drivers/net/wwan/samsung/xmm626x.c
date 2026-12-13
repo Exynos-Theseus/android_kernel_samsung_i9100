@@ -33,6 +33,7 @@
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
 #include <linux/mutex.h>
+#include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/skbuff.h>
@@ -54,6 +55,11 @@
 #define XMM626X_ROM_FIFO		(XMM626X_CMD_BUF_LEN + XMM626X_ROM_CHUNK)
 #define XMM626X_RX_URBS			4
 #define XMM626X_RX_BUF			(16 * 1024)
+
+static bool host_rebind;
+module_param(host_rebind, bool, 0644);
+MODULE_PARM_DESC(host_rebind,
+		 "Restart the whole HSIC host controller instead of resetting the HSIC PHY");
 
 /* Interface pair number of each channel on the main device */
 #define XMM626X_PIPE_FMT		0
@@ -131,7 +137,8 @@ struct xmm626x {
 	u8 *nv;
 	size_t nv_have;
 
-	struct device *host;		/* HSIC controller, see xmm626x_host_restart() */
+	struct phy *hsic_phy;		/* optional, see xmm626x_host_start() */
+	struct device *host;		/* HSIC controller, see xmm626x_host_start() */
 
 	spinlock_t slock;		/* the fields below */
 	enum xmm626x_state state;
@@ -241,68 +248,111 @@ static bool xmm626x_host_is_ours(struct usb_device *udev)
 	return true;
 }
 
-/*
- * Restart the HSIC host controller: unbind its driver, run @between,
- * bind it again.
- *
- * Two cases need this on Exynos4210. After HW_RESET the firmware comes
- * back on the same port, but the root port cannot reset the link again
- * (every port reset times out) until the controller and its PHYs have
- * been restarted. And a modem that is switched off never disconnects,
- * so its stale device would hold the port until the next restart.
- * The downstream kernel switches the EHCI off and on for the first case.
- */
-static int xmm626x_host_restart(struct xmm626x *mdm,
-				void (*between)(struct xmm626x *mdm))
+static bool xmm626x_use_phy(struct xmm626x *mdm)
 {
+	return mdm->hsic_phy && !host_rebind;
+}
+
+/*
+ * Two cases need a fresh HSIC link on Exynos4210. After HW_RESET the
+ * firmware comes back on the same port, but the root port cannot reset
+ * the link again (every port reset times out) until the PHY of the port
+ * has been restarted. And a modem that is switched off never
+ * disconnects, so its stale device would hold the port until the link
+ * goes down.
+ *
+ * With an "hsic" PHY, the PHY and the host link of the port are put
+ * through a reset and the EHCI controller keeps running. Without one,
+ * or with host_rebind set, the controller driver is unbound and bound
+ * again, which restarts the controller and all its PHYs.
+ */
+static int xmm626x_host_stop(void *ctx)
+{
+	struct xmm626x *mdm = ctx;
+
+	if (!xmm626x_use_phy(mdm))
+		device_release_driver(mdm->host);
+	return 0;
+}
+
+static int xmm626x_host_start(void *ctx)
+{
+	struct xmm626x *mdm = ctx;
 	int ret;
 
-	if (!mdm->host) {
-		if (between)
-			between(mdm);
-		return -ENODEV;
-	}
-	device_release_driver(mdm->host);
-	if (between)
-		between(mdm);
+	if (xmm626x_use_phy(mdm))
+		return phy_reset(mdm->hsic_phy);
+
 	ret = device_attach(mdm->host);
 	if (ret < 0)
 		return ret;
 	return ret ? 0 : -ENODEV;
 }
 
-/* Wait for the firmware to drop HOST_WAKEUP after HW_RESET. */
-static void xmm626x_relink_wait(struct xmm626x *mdm)
+static void xmm626x_link_set(void *ctx, bool on)
 {
-	unsigned long timeout = jiffies +
-				msecs_to_jiffies(XMM626X_WAKE_TIMEOUT_MS);
+	struct xmm626x *mdm = ctx;
+
+	gpiod_set_value_cansleep(mdm->link_active, on);
+}
+
+static int xmm626x_wait_wakeup_low(void *ctx, unsigned int timeout_ms)
+{
+	struct xmm626x *mdm = ctx;
+	unsigned long timeout = jiffies + msecs_to_jiffies(timeout_ms);
 
 	while (gpiod_get_value_cansleep(mdm->host_wakeup)) {
 		if (time_after(jiffies, timeout)) {
 			dev_warn(mdm->dev, "HOST_WAKEUP stayed high\n");
-			break;
+			return -ETIMEDOUT;
 		}
 		msleep(20);
 	}
-	msleep(500);
-	gpiod_set_value_cansleep(mdm->link_active, 1);
+	return 0;
 }
 
-/*
- * After HW_RESET: drop LINK_ACTIVE, restart the host while the firmware
- * starts, raise LINK_ACTIVE once it has dropped HOST_WAKEUP.
- */
+static void xmm626x_sleep(void *ctx, unsigned int ms)
+{
+	msleep(ms);
+}
+
+static const struct xmm626x_link_ops xmm626x_link_ops = {
+	.link_active = xmm626x_link_set,
+	.wait_wakeup_low = xmm626x_wait_wakeup_low,
+	.sleep = xmm626x_sleep,
+	.host_stop = xmm626x_host_stop,
+	.host_start = xmm626x_host_start,
+};
+
+static bool xmm626x_can_restart(struct xmm626x *mdm)
+{
+	return xmm626x_use_phy(mdm) || mdm->host;
+}
+
+/* Clear whatever is left on the port. */
+static void xmm626x_host_restart(struct xmm626x *mdm)
+{
+	int ret;
+
+	if (!xmm626x_can_restart(mdm))
+		return;
+	xmm626x_host_stop(mdm);
+	ret = xmm626x_host_start(mdm);
+	if (ret)
+		dev_warn(mdm->dev, "HSIC host restart failed: %d\n", ret);
+}
+
+/* After HW_RESET */
 static int xmm626x_relink(struct xmm626x *mdm)
 {
 	int ret;
 
-	if (!mdm->host) {
+	if (!xmm626x_can_restart(mdm)) {
 		dev_err(mdm->dev, "the HSIC host cannot be restarted\n");
 		return -ENODEV;
 	}
-	msleep(300);
-	gpiod_set_value_cansleep(mdm->link_active, 0);
-	ret = xmm626x_host_restart(mdm, xmm626x_relink_wait);
+	ret = xmm626x_relink_run(&xmm626x_link_ops, mdm,
+				 XMM626X_WAKE_TIMEOUT_MS);
 	if (ret)
 		dev_err(mdm->dev, "HSIC host restart failed: %d\n", ret);
 	return ret;
@@ -321,7 +371,7 @@ static void xmm626x_shutdown(struct xmm626x *mdm)
 	attached = mdm->rom || mdm->pipe[0] || mdm->pipe[1];
 	spin_unlock_irqrestore(&mdm->slock, flags);
 	if (attached)
-		xmm626x_host_restart(mdm, NULL);
+		xmm626x_host_restart(mdm);
 }
 
 /* ---- boot ROM byte pipe ---- */
@@ -1127,6 +1177,10 @@ static int xmm626x_probe(struct platform_device *pdev)
 	mdm->host_wakeup = devm_gpiod_get(dev, "host-wakeup", GPIOD_IN);
 	if (IS_ERR(mdm->host_wakeup))
 		return PTR_ERR(mdm->host_wakeup);
+	mdm->hsic_phy = devm_phy_optional_get(dev, "hsic");
+	if (IS_ERR(mdm->hsic_phy))
+		return dev_err_probe(dev, PTR_ERR(mdm->hsic_phy),
+				     "cannot get the HSIC PHY\n");
 
 	irq = gpiod_to_irq(mdm->phone_active);
 	if (irq < 0)
@@ -1160,7 +1214,7 @@ static void xmm626x_remove(struct platform_device *pdev)
 	xmm626x_power_off(mdm);
 	xmm626x_set_state(mdm, XMM626X_OFF);
 	/* the USB driver is gone already: clear whatever is left on the port */
-	xmm626x_host_restart(mdm, NULL);
+	xmm626x_host_restart(mdm);
 	xmm626x_nv_wipe(mdm);
 	mutex_unlock(&mdm->lock);
 	put_device(mdm->host);
