@@ -577,6 +577,14 @@ static int m5mols_s_ctrl(struct v4l2_ctrl *ctrl)
 	v4l2_dbg(1, m5mols_debug, sd, "%s: %s, val: %d, priv: %p\n",
 		 __func__, ctrl->name, ctrl->val, ctrl->priv);
 
+	/*
+	 * Leaving the capture mode and entering it again would capture
+	 * another frame. Refuse such controls until the capture stream stops.
+	 */
+	if (ctrl_mode && ctrl_mode != info->mode && info->streaming &&
+	    info->mode == REG_CAPTURE)
+		return -EBUSY;
+
 	if (ctrl_mode && ctrl_mode != info->mode) {
 		ret = m5mols_set_mode(info, ctrl_mode);
 		if (ret < 0)
