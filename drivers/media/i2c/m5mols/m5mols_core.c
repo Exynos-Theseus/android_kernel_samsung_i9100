@@ -587,6 +587,20 @@ static int m5mols_get_fmt(struct v4l2_subdev *sd,
 	return ret;
 }
 
+/*
+ * The ISP sends up to M5MOLS_JPEG_TAGS_SIZE bytes in addition to the JPEG data
+ * limited by CAPP_JPEG_SIZE_MAX, so the buffer has to be larger than that.
+ * Allow one byte per pixel on top of it, within the largest supported buffer.
+ */
+static u32 m5mols_jpeg_buf_size(const struct v4l2_mbus_framefmt *mf,
+				u32 length)
+{
+	u32 min = min_t(u32, mf->width * mf->height + M5MOLS_JPEG_TAGS_SIZE,
+			M5MOLS_MAIN_JPEG_SIZE_MAX);
+
+	return clamp_t(u32, length, min, M5MOLS_MAIN_JPEG_SIZE_MAX);
+}
+
 static int m5mols_set_fmt(struct v4l2_subdev *sd,
 			  struct v4l2_subdev_state *sd_state,
 			  struct v4l2_subdev_format *fmt)
@@ -621,6 +635,11 @@ static int m5mols_set_fmt(struct v4l2_subdev *sd,
 		*sfmt = *format;
 		info->resolution = resolution;
 		info->res_type = type;
+		if (type == M5MOLS_RESTYPE_CAPTURE) {
+			u32 size = info->cap.buf_size;
+
+			info->cap.buf_size = m5mols_jpeg_buf_size(format, size);
+		}
 	}
 out:
 	mutex_unlock(&info->lock);
@@ -661,10 +680,8 @@ static int m5mols_set_frame_desc(struct v4l2_subdev *sd, unsigned int pad,
 
 	fd->entry[0].flags = V4L2_MBUS_FRAME_DESC_FL_LEN_MAX;
 	fd->num_entries = 1;
-	fd->entry[0].length = clamp_t(u32, fd->entry[0].length,
-				      mf->width * mf->height,
-				      M5MOLS_MAIN_JPEG_SIZE_MAX);
 	mutex_lock(&info->lock);
+	fd->entry[0].length = m5mols_jpeg_buf_size(mf, fd->entry[0].length);
 	info->cap.buf_size = fd->entry[0].length;
 	mutex_unlock(&info->lock);
 
@@ -1071,6 +1088,7 @@ static int m5mols_probe(struct i2c_client *client)
 	info->res_type = M5MOLS_RESTYPE_MONITOR;
 	info->ffmt[0] = m5mols_default_ffmt[0];
 	info->ffmt[1] =	m5mols_default_ffmt[1];
+	info->cap.buf_size = M5MOLS_MAIN_JPEG_SIZE_MAX;
 
 	ret = m5mols_sensor_power(info, true);
 	if (ret)
