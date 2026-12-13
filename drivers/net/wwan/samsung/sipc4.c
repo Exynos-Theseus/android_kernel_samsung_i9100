@@ -7,6 +7,7 @@
  *
  *   FMT  u16 length, u8 control             (length includes the header)
  *   RFS  u32 length, u8 command, u8 id      (this is the RFS message header)
+ *   RAW  u32 length, u8 channel, u8 control (the body is one IP packet)
  *
  * The FMT control byte splits a long message into fragments: bit 7 set
  * means more fragments follow, bits 0-6 identify the fragment group.
@@ -31,12 +32,22 @@ static unsigned int sipc4_hdr_len(enum sipc4_channel ch)
 	return ch == SIPC4_CH_FMT ? SIPC4_FMT_HDR_LEN : SIPC4_RFS_HDR_LEN;
 }
 
+/* RFS and RAW keep their link header in the buffer and pass it on. */
+static bool sipc4_keeps_hdr(enum sipc4_channel ch)
+{
+	return ch != SIPC4_CH_FMT;
+}
+
 static size_t sipc4_body_cap(enum sipc4_channel ch)
 {
-	/* The RFS header is kept in the buffer, it is part of the message. */
-	if (ch == SIPC4_CH_FMT)
+	switch (ch) {
+	case SIPC4_CH_FMT:
 		return SIPC4_FMT_MSG_MAX - SIPC4_FMT_HDR_LEN;
-	return SIPC4_RFS_FRAME_MAX;
+	case SIPC4_CH_RAW:
+		return SIPC4_RAW_HDR_LEN + SIPC4_RAW_PAYLOAD_MAX;
+	default:
+		return SIPC4_RFS_FRAME_MAX;
+	}
 }
 
 int sipc4_rx_init(struct sipc4_rx *rx, enum sipc4_channel ch,
@@ -105,10 +116,10 @@ static bool sipc4_parse_hdr(struct sipc4_rx *rx)
 		return false;
 	rx->body_len = len - hdr_len;
 
-	if (rx->ch == SIPC4_CH_RFS) {
+	if (sipc4_keeps_hdr(rx->ch)) {
 		if (len > rx->body_cap)
 			return false;
-		/* Keep the RFS header, it belongs to the message. */
+		/* Keep the header, it belongs to the message. */
 		memcpy(rx->body, rx->hdr, hdr_len);
 		rx->body_have = hdr_len;
 	} else {
@@ -206,7 +217,7 @@ void sipc4_rx_feed(struct sipc4_rx *rx, const u8 *data, size_t len, gfp_t gfp)
 
 		case SIPC4_RX_BODY:
 			want = rx->body_len;
-			if (rx->ch == SIPC4_CH_RFS)
+			if (sipc4_keeps_hdr(rx->ch))
 				want += hdr_len;
 			n = min_t(size_t, len, want - rx->body_have);
 			memcpy(rx->body + rx->body_have, data, n);
@@ -264,6 +275,9 @@ int sipc4_encode(enum sipc4_channel ch, const u8 *msg, size_t msg_len,
 	size_t frame_len = sipc4_frame_len(ch, msg_len);
 	u8 *p = out;
 
+	/* RAW frames are built around the packet, see sipc4_raw_wrap() */
+	if (ch != SIPC4_CH_FMT && ch != SIPC4_CH_RFS)
+		return -EINVAL;
 	if (out_len < frame_len)
 		return -ENOSPC;
 
@@ -291,3 +305,119 @@ int sipc4_encode(enum sipc4_channel ch, const u8 *msg, size_t msg_len,
 	return p - out;
 }
 EXPORT_SYMBOL_GPL(sipc4_encode);
+
+/**
+ * sipc4_raw_wrap - write the framing around one IP packet
+ * @head: SIPC4_RAW_HEADROOM bytes right in front of the packet
+ * @tail: SIPC4_RAW_TAILROOM bytes right behind the packet
+ * @channel: RAW channel, 0 to SIPC4_RAW_CH_MAX
+ * @payload_len: length of the IP packet
+ *
+ * The packet stays where it is, so that a network buffer can be sent
+ * without a copy.
+ *
+ * Return: 0, or -EINVAL for a bad channel or -EMSGSIZE for a bad length.
+ */
+int sipc4_raw_wrap(u8 *head, u8 *tail, unsigned int channel,
+		   size_t payload_len)
+{
+	if (channel > SIPC4_RAW_CH_MAX)
+		return -EINVAL;
+	if (!payload_len || payload_len > SIPC4_RAW_PAYLOAD_MAX)
+		return -EMSGSIZE;
+
+	head[0] = SIPC4_FRAME_START;
+	put_unaligned_le32(payload_len + SIPC4_RAW_HDR_LEN, head + 1);
+	head[5] = channel;
+	head[6] = 0;	/* control */
+	tail[0] = SIPC4_FRAME_END;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(sipc4_raw_wrap);
+
+/**
+ * sipc4_raw_parse - split a received RAW message
+ * @msg: RAW header and IP packet, as passed to the deliver callback
+ * @len: length of @msg
+ * @channel: set to the RAW channel
+ * @payload: set to the start of the IP packet
+ * @payload_len: set to the length of the IP packet
+ *
+ * Return: 0, or -EBADMSG if the header does not describe @msg.
+ */
+int sipc4_raw_parse(const u8 *msg, size_t len, unsigned int *channel,
+		    const u8 **payload, size_t *payload_len)
+{
+	if (len <= SIPC4_RAW_HDR_LEN || get_unaligned_le32(msg) != len)
+		return -EBADMSG;
+
+	*channel = msg[4];
+	*payload = msg + SIPC4_RAW_HDR_LEN;
+	*payload_len = len - SIPC4_RAW_HDR_LEN;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(sipc4_raw_parse);
+
+/**
+ * sipc4_pdp_channel - RAW channel of a PDP context
+ * @cid: PDP context ID
+ *
+ * Return: the channel, or -EINVAL if the modem has no such context.
+ */
+int sipc4_pdp_channel(u32 cid)
+{
+	if (cid < SIPC4_PDP_CID_FIRST || cid > SIPC4_PDP_CID_LAST)
+		return -EINVAL;
+	return SIPC4_PDP_CH_BASE + cid;
+}
+EXPORT_SYMBOL_GPL(sipc4_pdp_channel);
+
+/**
+ * sipc4_pdp_cid - PDP context of a RAW channel
+ * @channel: RAW channel
+ *
+ * Return: the PDP context ID, or -ENOENT for a channel that carries no
+ * PDP context (circuit switched data, loopback, ...).
+ */
+int sipc4_pdp_cid(unsigned int channel)
+{
+	if (channel < SIPC4_PDP_CH_BASE + SIPC4_PDP_CID_FIRST ||
+	    channel > SIPC4_PDP_CH_BASE + SIPC4_PDP_CID_LAST)
+		return -ENOENT;
+	return channel - SIPC4_PDP_CH_BASE;
+}
+EXPORT_SYMBOL_GPL(sipc4_pdp_cid);
+
+/**
+ * sipc4_flow_parse - read the flow control commands of the CMD pipe
+ * @buf: what one transfer on the CMD pipe carried
+ * @len: length of @buf
+ * @unknown: incremented for every command that is not known
+ *
+ * The modem sends a list of little-endian 16-bit commands; a trailing
+ * odd byte is ignored.
+ *
+ * Return: the effect of the last known command, or SIPC4_FLOW_NONE.
+ */
+enum sipc4_flow sipc4_flow_parse(const u8 *buf, size_t len,
+				 unsigned int *unknown)
+{
+	enum sipc4_flow flow = SIPC4_FLOW_NONE;
+	size_t i;
+
+	for (i = 0; i + 2 <= len; i += 2) {
+		switch (get_unaligned_le16(buf + i)) {
+		case SIPC4_CMD_SUSPEND:
+			flow = SIPC4_FLOW_SUSPEND;
+			break;
+		case SIPC4_CMD_RESUME:
+			flow = SIPC4_FLOW_RESUME;
+			break;
+		default:
+			(*unknown)++;
+			break;
+		}
+	}
+	return flow;
+}
+EXPORT_SYMBOL_GPL(sipc4_flow_parse);

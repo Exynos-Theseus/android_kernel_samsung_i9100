@@ -21,7 +21,9 @@ config WWAN_SAMSUNG_KUNIT_TEST
 	help
 	  Tests for the Samsung IPC 4 framing and the XMM626x boot ROM
 	  protocol. The framing tests feed whole, split, damaged and
-	  fragmented frames to the receiver. The boot tests check that
+	  fragmented frames to the receiver, and check the packet data
+	  framing, the PDP context to channel mapping and the flow control
+	  commands. The boot tests check that
 	  only the allowed commands and load addresses can be built, and
 	  run the whole boot sequence against a simulated boot ROM that
 	  checks every byte it receives.

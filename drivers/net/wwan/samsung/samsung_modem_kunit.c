@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * KUnit tests for the SIPC 4 framing and the XMM626x boot ROM protocol
+ * KUnit tests for the SIPC 4 framing, packet data and flow control, and
+ * the XMM626x boot ROM protocol
  *
  * The boot tests run the whole boot sequence against a simulated boot
  * ROM, which checks every byte it receives and records what was loaded
@@ -213,6 +214,220 @@ static void sipc4_test_rx_oversize(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, rx->dropped, 1U);
 	KUNIT_EXPECT_EQ(test, s->count, 0U);
 	sipc4_rx_free(rx);
+}
+
+/* ---- SIPC 4 packet data ---- */
+
+/* A 20-byte IPv4 header standing in for a packet (version nibble 4) */
+static const u8 raw_ip4[] = { 0x45, 0x00, 0x00, 0x14, 0x12, 0x34, 0x00, 0x00,
+			      0x40, 0x01, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x01,
+			      0x0a, 0x00, 0x00, 0x02 };
+
+/* Frame @payload for @channel the way the driver does: in place. */
+static size_t raw_frame(u8 *buf, unsigned int channel, const u8 *payload,
+			size_t len)
+{
+	memcpy(buf + SIPC4_RAW_HEADROOM, payload, len);
+	if (sipc4_raw_wrap(buf, buf + SIPC4_RAW_HEADROOM + len, channel, len))
+		return 0;
+	return SIPC4_RAW_HEADROOM + len + SIPC4_RAW_TAILROOM;
+}
+
+static void sipc4_test_raw_wrap(struct kunit *test)
+{
+	static const u8 head[] = { 0x7f, 0x1a, 0x00, 0x00, 0x00, 0x0a, 0x00 };
+	u8 buf[64];
+	size_t n;
+
+	n = raw_frame(buf, 10, raw_ip4, sizeof(raw_ip4));
+	KUNIT_ASSERT_EQ(test, n, sizeof(raw_ip4) + 8);
+	/* length 26 = 6 header bytes + 20, channel 10, control 0 */
+	KUNIT_EXPECT_MEMEQ(test, buf, head, sizeof(head));
+	KUNIT_EXPECT_MEMEQ(test, buf + 7, raw_ip4, sizeof(raw_ip4));
+	KUNIT_EXPECT_EQ(test, buf[n - 1], 0x7e);
+}
+
+static void sipc4_test_raw_wrap_reject(struct kunit *test)
+{
+	u8 head[SIPC4_RAW_HEADROOM], tail[1];
+
+	KUNIT_EXPECT_EQ(test, sipc4_raw_wrap(head, tail, 32, 20), -EINVAL);
+	KUNIT_EXPECT_EQ(test, sipc4_raw_wrap(head, tail, 10, 0), -EMSGSIZE);
+	KUNIT_EXPECT_EQ(test, sipc4_raw_wrap(head, tail, 10,
+					     SIPC4_RAW_PAYLOAD_MAX + 1),
+			-EMSGSIZE);
+	KUNIT_EXPECT_EQ(test, sipc4_raw_wrap(head, tail, 31,
+					     SIPC4_RAW_PAYLOAD_MAX), 0);
+	KUNIT_EXPECT_EQ(test, get_unaligned_le32(head + 1),
+			(u32)SIPC4_RAW_PAYLOAD_MAX + SIPC4_RAW_HDR_LEN);
+	/* an encoder that cannot build RAW frames must say so */
+	KUNIT_EXPECT_EQ(test, sipc4_encode(SIPC4_CH_RAW, raw_ip4,
+					   sizeof(raw_ip4), head, sizeof(head)),
+			-EINVAL);
+}
+
+static void sipc4_test_raw_parse(struct kunit *test)
+{
+	u8 msg[6 + sizeof(raw_ip4)];
+	const u8 *payload;
+	unsigned int ch;
+	size_t len;
+
+	put_unaligned_le32(sizeof(msg), msg);
+	msg[4] = 11;
+	msg[5] = 0;
+	memcpy(msg + 6, raw_ip4, sizeof(raw_ip4));
+	KUNIT_ASSERT_EQ(test, sipc4_raw_parse(msg, sizeof(msg), &ch, &payload,
+					      &len), 0);
+	KUNIT_EXPECT_EQ(test, ch, 11U);
+	KUNIT_EXPECT_EQ(test, len, sizeof(raw_ip4));
+	KUNIT_EXPECT_PTR_EQ(test, payload, (const u8 *)msg + 6);
+
+	/* header only, header shorter than itself, length that disagrees */
+	KUNIT_EXPECT_EQ(test, sipc4_raw_parse(msg, 6, &ch, &payload, &len),
+			-EBADMSG);
+	KUNIT_EXPECT_EQ(test, sipc4_raw_parse(msg, 3, &ch, &payload, &len),
+			-EBADMSG);
+	put_unaligned_le32(sizeof(msg) + 1, msg);
+	KUNIT_EXPECT_EQ(test, sipc4_raw_parse(msg, sizeof(msg), &ch, &payload,
+					      &len), -EBADMSG);
+}
+
+static void sipc4_test_pdp_map(struct kunit *test)
+{
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_channel(0), -EINVAL);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_channel(1), 10);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_channel(2), 11);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_channel(3), 12);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_channel(4), -EINVAL);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_channel(U32_MAX), -EINVAL);
+
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_cid(9), -ENOENT);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_cid(10), 1);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_cid(12), 3);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_cid(13), -ENOENT);
+	/* circuit switched data, router, loopback: no PDP context */
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_cid(1), -ENOENT);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_cid(25), -ENOENT);
+	KUNIT_EXPECT_EQ(test, sipc4_pdp_cid(31), -ENOENT);
+}
+
+/* The modem side: several RAW frames back to back, cut at odd places. */
+static void sipc4_test_rx_raw_stream(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+	u8 stream[3 * 64];
+	size_t n = 0, cut;
+	unsigned int ch;
+	const u8 *payload;
+	size_t len;
+	unsigned int i;
+
+	n += raw_frame(stream + n, 10, raw_ip4, sizeof(raw_ip4));
+	n += raw_frame(stream + n, 12, raw_ip4, 7);
+	n += raw_frame(stream + n, 31, raw_ip4, 1);
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_RAW,
+					    sipc4_sink_deliver, s), 0);
+	/* in three transfers that do not line up with the frames */
+	cut = 5;
+	sipc4_rx_feed(rx, stream, cut, GFP_KERNEL);
+	sipc4_rx_feed(rx, stream + cut, 30, GFP_KERNEL);
+	sipc4_rx_feed(rx, stream + cut + 30, n - cut - 30, GFP_KERNEL);
+	KUNIT_ASSERT_EQ(test, s->count, 3U);
+	KUNIT_EXPECT_EQ(test, rx->dropped, 0U);
+
+	for (i = 0; i < 3; i++) {
+		static const unsigned int want_ch[] = { 10, 12, 31 };
+		static const size_t want_len[] = { sizeof(raw_ip4), 7, 1 };
+
+		KUNIT_ASSERT_EQ(test, sipc4_raw_parse(s->msg[i], s->len[i],
+						      &ch, &payload, &len), 0);
+		KUNIT_EXPECT_EQ(test, ch, want_ch[i]);
+		KUNIT_EXPECT_EQ(test, len, want_len[i]);
+		KUNIT_EXPECT_MEMEQ(test, payload, raw_ip4, len);
+	}
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_raw_bad(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+	u8 hdr[7] = { 0x7f };
+	u8 good[64];
+	size_t n;
+
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_RAW,
+					    sipc4_sink_deliver, s), 0);
+
+	/* larger than any packet the driver accepts */
+	put_unaligned_le32(SIPC4_RAW_HDR_LEN + SIPC4_RAW_PAYLOAD_MAX + 1,
+			   hdr + 1);
+	sipc4_rx_feed(rx, hdr, sizeof(hdr), GFP_KERNEL);
+	KUNIT_EXPECT_EQ(test, rx->dropped, 1U);
+
+	/* a header that claims no payload */
+	put_unaligned_le32(SIPC4_RAW_HDR_LEN, hdr + 1);
+	sipc4_rx_feed(rx, hdr, sizeof(hdr), GFP_KERNEL);
+	KUNIT_EXPECT_EQ(test, rx->dropped, 2U);
+
+	/* a good frame after them still goes through */
+	KUNIT_EXPECT_EQ(test, s->count, 0U);
+	n = raw_frame(good, 10, raw_ip4, sizeof(raw_ip4));
+	sipc4_rx_feed(rx, good, n, GFP_KERNEL);
+	KUNIT_EXPECT_EQ(test, s->count, 1U);
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_rx_raw_max(struct kunit *test)
+{
+	struct sipc4_sink *s = kunit_kzalloc(test, sizeof(*s), GFP_KERNEL);
+	struct sipc4_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+	size_t n = SIPC4_RAW_HEADROOM + SIPC4_RAW_PAYLOAD_MAX + 1;
+	u8 *buf = kunit_kzalloc(test, n, GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, buf);
+	buf[SIPC4_RAW_HEADROOM] = 0x60;		/* IPv6 */
+	KUNIT_ASSERT_EQ(test, sipc4_raw_wrap(buf, buf + n - 1, 11,
+					     SIPC4_RAW_PAYLOAD_MAX), 0);
+	KUNIT_ASSERT_EQ(test, sipc4_rx_init(rx, SIPC4_CH_RAW,
+					    sipc4_sink_deliver, s), 0);
+	sipc4_rx_feed(rx, buf, n, GFP_KERNEL);
+	KUNIT_EXPECT_EQ(test, rx->dropped, 0U);
+	KUNIT_ASSERT_EQ(test, s->count, 1U);
+	KUNIT_EXPECT_EQ(test, s->len[0],
+			(size_t)SIPC4_RAW_HDR_LEN + SIPC4_RAW_PAYLOAD_MAX);
+	KUNIT_EXPECT_EQ(test, s->msg[0][4], 11);
+	KUNIT_EXPECT_EQ(test, s->msg[0][6], 0x60);
+	sipc4_rx_free(rx);
+}
+
+static void sipc4_test_flow(struct kunit *test)
+{
+	static const u8 suspend[] = { 0xca, 0x00 };
+	static const u8 resume[] = { 0xcb, 0x00 };
+	static const u8 both[] = { 0xca, 0x00, 0x34, 0x12, 0xcb, 0x00, 0xca };
+	static const u8 swapped[] = { 0x00, 0xca };
+	unsigned int unknown = 0;
+
+	KUNIT_EXPECT_EQ(test, sipc4_flow_parse(suspend, 2, &unknown),
+			SIPC4_FLOW_SUSPEND);
+	KUNIT_EXPECT_EQ(test, sipc4_flow_parse(resume, 2, &unknown),
+			SIPC4_FLOW_RESUME);
+	KUNIT_EXPECT_EQ(test, unknown, 0U);
+	/* the last command wins, the unknown one is counted, the odd byte not */
+	KUNIT_EXPECT_EQ(test, sipc4_flow_parse(both, sizeof(both), &unknown),
+			SIPC4_FLOW_RESUME);
+	KUNIT_EXPECT_EQ(test, unknown, 1U);
+	/* the commands are little-endian */
+	KUNIT_EXPECT_EQ(test, sipc4_flow_parse(swapped, 2, &unknown),
+			SIPC4_FLOW_NONE);
+	KUNIT_EXPECT_EQ(test, unknown, 2U);
+	KUNIT_EXPECT_EQ(test, sipc4_flow_parse(suspend, 1, &unknown),
+			SIPC4_FLOW_NONE);
+	KUNIT_EXPECT_EQ(test, unknown, 2U);
 }
 
 /* ---- boot ROM command whitelist ---- */
@@ -837,6 +1052,14 @@ static struct kunit_case samsung_modem_cases[] = {
 	KUNIT_CASE(sipc4_test_rx_fragments),
 	KUNIT_CASE(sipc4_test_rx_rfs),
 	KUNIT_CASE(sipc4_test_rx_oversize),
+	KUNIT_CASE(sipc4_test_raw_wrap),
+	KUNIT_CASE(sipc4_test_raw_wrap_reject),
+	KUNIT_CASE(sipc4_test_raw_parse),
+	KUNIT_CASE(sipc4_test_pdp_map),
+	KUNIT_CASE(sipc4_test_rx_raw_stream),
+	KUNIT_CASE(sipc4_test_rx_raw_bad),
+	KUNIT_CASE(sipc4_test_rx_raw_max),
+	KUNIT_CASE(sipc4_test_flow),
 	KUNIT_CASE(xmm626x_test_checksum),
 	KUNIT_CASE(xmm626x_test_whitelist),
 	KUNIT_CASE(xmm626x_test_cmd_layout),
