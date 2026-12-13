@@ -60,6 +60,16 @@ properties:
     maxItems: 1
     description: Modem to host wakeup request (HOST_WAKEUP).
 
+  phys:
+    maxItems: 1
+    description:
+      PHY of the HSIC host port the modem is connected to. The modem drops
+      off the bus and comes back on the same port when its boot ROM starts
+      the firmware, and the link has to be restarted from the PHY.
+
+  phy-names:
+    const: hsic
+
 required:
   - compatible
   - firmware-name
@@ -91,4 +101,6 @@ examples:
         modem-active-gpios = <&gpx1 6 GPIO_ACTIVE_HIGH>;
         crash-dump-gpios = <&gpx1 2 GPIO_ACTIVE_HIGH>;
         host-wakeup-gpios = <&gpx1 1 GPIO_ACTIVE_HIGH>;
+        phys = <&exynos_usbphy 2>;
+        phy-names = "hsic";
     };
