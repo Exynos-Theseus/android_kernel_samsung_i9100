@@ -20,6 +20,14 @@
  * The FMT and RFS channels appear as WWAN ports of type SIPC and
  * SIPC_RFS, one message per read() or write().
  *
+ * Packet data goes through WWAN network links, one per PDP context, that
+ * user space creates with the PDP context ID as the link ID (1 to 3):
+ *
+ *   ip link add rmnet0 parentdev wwan0 type wwan linkid 1
+ *
+ * The links carry raw IP. The modem pauses and resumes the transmit side
+ * through flow control commands on its CMD pipe.
+ *
  * Copyright (C) 2026 Wilson Ying <wilson@exynos-theseus.org>
  */
 
@@ -27,15 +35,19 @@
 #include <linux/delay.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
+#include <linux/if_arp.h>
 #include <linux/interrupt.h>
 #include <linux/kref.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
 #include <linux/mutex.h>
+#include <linux/netdevice.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
+#include <linux/rcupdate.h>
+#include <linux/rtnetlink.h>
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -63,7 +75,21 @@ MODULE_PARM_DESC(host_rebind,
 
 /* Interface pair number of each channel on the main device */
 #define XMM626X_PIPE_FMT		0
+#define XMM626X_PIPE_RAW		1
 #define XMM626X_PIPE_RFS		2
+#define XMM626X_PIPE_CMD		3
+
+/* Index of each pipe in struct xmm626x */
+enum xmm626x_pipe_idx {
+	XMM626X_IDX_FMT,
+	XMM626X_IDX_RFS,
+	XMM626X_IDX_RAW,
+	XMM626X_IDX_CMD,
+	XMM626X_NR_PIPES,
+};
+
+/* RAW transfers in flight before the links stop their queues */
+#define XMM626X_RAW_TX_MAX		64
 
 enum xmm626x_state {
 	XMM626X_OFF,
@@ -115,8 +141,16 @@ struct xmm626x_pipe {
 	spinlock_t rx_lock;	/* serialises the receive state machine */
 	struct urb *rx_urb[XMM626X_RX_URBS];
 	struct usb_anchor tx_anchor;
-	struct wwan_port *port;
+	struct wwan_port *port;		/* FMT and RFS only */
+	enum xmm626x_pipe_idx idx;
 	bool gone;
+};
+
+/* Private data of a network link */
+struct xmm626x_link {
+	struct xmm626x *mdm;
+	u32 cid;
+	unsigned int channel;
 };
 
 struct xmm626x {
@@ -143,7 +177,14 @@ struct xmm626x {
 	spinlock_t slock;		/* the fields below */
 	enum xmm626x_state state;
 	struct xmm626x_rom *rom;
-	struct xmm626x_pipe *pipe[2];	/* FMT, RFS */
+	struct xmm626x_pipe *pipe[XMM626X_NR_PIPES];
+	bool raw_suspended;		/* by the modem's flow control */
+	atomic_t raw_inflight;
+	unsigned int raw_unknown;	/* frames for no link */
+	unsigned int cmd_unknown;	/* unknown flow control commands */
+
+	/* network links by PDP context ID; written under RTNL */
+	struct net_device __rcu *link[SIPC4_PDP_CID_LAST + 1];
 	struct completion rom_ready;
 	struct completion main_ready;
 };
@@ -368,7 +409,9 @@ static void xmm626x_shutdown(struct xmm626x *mdm)
 	/* set before the disconnects so they do not count as a crash */
 	xmm626x_set_state(mdm, XMM626X_OFF);
 	spin_lock_irqsave(&mdm->slock, flags);
-	attached = mdm->rom || mdm->pipe[0] || mdm->pipe[1];
+	attached = mdm->rom || mdm->pipe[XMM626X_IDX_FMT] ||
+		   mdm->pipe[XMM626X_IDX_RFS] || mdm->pipe[XMM626X_IDX_RAW] ||
+		   mdm->pipe[XMM626X_IDX_CMD];
 	spin_unlock_irqrestore(&mdm->slock, flags);
 	if (attached)
 		xmm626x_host_restart(mdm);
@@ -505,6 +548,307 @@ static void xmm626x_deliver(void *ctx, const u8 *msg, size_t len)
 	wwan_port_rx(pipe->port, skb);
 }
 
+/* ---- packet data ---- */
+
+/* Apply the transmit state to every link. Any context. */
+static void xmm626x_links_update(struct xmm626x *mdm)
+{
+	struct net_device *ndev;
+	bool stop;
+	int cid;
+
+	stop = READ_ONCE(mdm->raw_suspended) ||
+	       atomic_read(&mdm->raw_inflight) >= XMM626X_RAW_TX_MAX;
+
+	rcu_read_lock();
+	for (cid = SIPC4_PDP_CID_FIRST; cid <= SIPC4_PDP_CID_LAST; cid++) {
+		ndev = rcu_dereference(mdm->link[cid]);
+		if (!ndev)
+			continue;
+		if (stop)
+			netif_stop_queue(ndev);
+		else
+			netif_wake_queue(ndev);
+	}
+	rcu_read_unlock();
+}
+
+/*
+ * The RAW pipe came or went: the links follow with their carrier.
+ * Called under mdm->slock, so that a new link sees a consistent state.
+ */
+static void xmm626x_links_carrier(struct xmm626x *mdm, bool on)
+{
+	struct net_device *ndev;
+	int cid;
+
+	rcu_read_lock();
+	for (cid = SIPC4_PDP_CID_FIRST; cid <= SIPC4_PDP_CID_LAST; cid++) {
+		ndev = rcu_dereference(mdm->link[cid]);
+		if (!ndev)
+			continue;
+		if (on)
+			netif_carrier_on(ndev);
+		else
+			netif_carrier_off(ndev);
+	}
+	rcu_read_unlock();
+}
+
+/* One RAW frame from the modem, header included. Atomic context. */
+static void xmm626x_raw_deliver(void *ctx, const u8 *msg, size_t len)
+{
+	struct xmm626x_pipe *pipe = ctx;
+	struct xmm626x *mdm = pipe->mdm;
+	struct net_device *ndev;
+	unsigned int channel;
+	const u8 *payload;
+	size_t payload_len;
+	struct sk_buff *skb;
+	__be16 proto;
+	int cid;
+
+	if (sipc4_raw_parse(msg, len, &channel, &payload, &payload_len)) {
+		pipe->rx.dropped++;
+		return;
+	}
+	cid = sipc4_pdp_cid(channel);
+	if (cid < 0) {
+		mdm->raw_unknown++;
+		return;
+	}
+
+	rcu_read_lock();
+	ndev = rcu_dereference(mdm->link[cid]);
+	if (!ndev || !netif_running(ndev)) {
+		if (ndev)
+			DEV_STATS_INC(ndev, rx_dropped);
+		else
+			mdm->raw_unknown++;
+		goto out;
+	}
+
+	switch (payload[0] >> 4) {
+	case 4:
+		proto = htons(ETH_P_IP);
+		break;
+	case 6:
+		proto = htons(ETH_P_IPV6);
+		break;
+	default:
+		DEV_STATS_INC(ndev, rx_errors);
+		goto out;
+	}
+
+	skb = netdev_alloc_skb(ndev, payload_len);
+	if (!skb) {
+		DEV_STATS_INC(ndev, rx_dropped);
+		goto out;
+	}
+	skb_put_data(skb, payload, payload_len);
+	skb->protocol = proto;
+	skb_reset_mac_header(skb);
+	skb_reset_network_header(skb);
+	DEV_STATS_INC(ndev, rx_packets);
+	DEV_STATS_ADD(ndev, rx_bytes, payload_len);
+	netif_rx(skb);
+out:
+	rcu_read_unlock();
+}
+
+/* Flow control commands on the CMD pipe. Atomic context. */
+static void xmm626x_cmd_rx(struct xmm626x_pipe *pipe, const u8 *buf,
+			   size_t len)
+{
+	struct xmm626x *mdm = pipe->mdm;
+
+	switch (sipc4_flow_parse(buf, len, &mdm->cmd_unknown)) {
+	case SIPC4_FLOW_SUSPEND:
+		WRITE_ONCE(mdm->raw_suspended, true);
+		break;
+	case SIPC4_FLOW_RESUME:
+		WRITE_ONCE(mdm->raw_suspended, false);
+		break;
+	default:
+		return;
+	}
+	xmm626x_links_update(mdm);
+}
+
+static void xmm626x_raw_tx_complete(struct urb *urb)
+{
+	struct sk_buff *skb = urb->context;
+	struct net_device *ndev = skb->dev;
+	struct xmm626x_link *link = wwan_netdev_drvpriv(ndev);
+
+	if (urb->status) {
+		DEV_STATS_INC(ndev, tx_errors);
+	} else {
+		DEV_STATS_INC(ndev, tx_packets);
+		DEV_STATS_ADD(ndev, tx_bytes, skb->len - SIPC4_RAW_HEADROOM -
+			      SIPC4_RAW_TAILROOM);
+	}
+	atomic_dec(&link->mdm->raw_inflight);
+	xmm626x_links_update(link->mdm);
+	dev_kfree_skb_any(skb);
+	dev_put(ndev);
+}
+
+static netdev_tx_t xmm626x_net_xmit(struct sk_buff *skb,
+				    struct net_device *ndev)
+{
+	struct xmm626x_link *link = wwan_netdev_drvpriv(ndev);
+	struct xmm626x *mdm = link->mdm;
+	struct xmm626x_pipe *pipe;
+	unsigned long flags;
+	size_t len = skb->len;
+	struct urb *urb;
+	int ret;
+
+	if (!len || len > ndev->mtu || skb_linearize(skb))
+		goto drop;
+	if (skb_cow_head(skb, SIPC4_RAW_HEADROOM))
+		goto drop;
+	if (skb_tailroom(skb) < SIPC4_RAW_TAILROOM &&
+	    pskb_expand_head(skb, 0, SIPC4_RAW_TAILROOM, GFP_ATOMIC))
+		goto drop;
+
+	urb = usb_alloc_urb(0, GFP_ATOMIC);
+	if (!urb)
+		goto drop;
+
+	skb_push(skb, SIPC4_RAW_HEADROOM);
+	skb_put(skb, SIPC4_RAW_TAILROOM);
+	if (sipc4_raw_wrap(skb->data, skb_tail_pointer(skb) - SIPC4_RAW_TAILROOM,
+			   link->channel, len)) {
+		usb_free_urb(urb);
+		goto drop;
+	}
+
+	/* the pipe cannot go away while the lock is held */
+	spin_lock_irqsave(&mdm->slock, flags);
+	pipe = mdm->pipe[XMM626X_IDX_RAW];
+	if (!pipe || READ_ONCE(pipe->gone)) {
+		spin_unlock_irqrestore(&mdm->slock, flags);
+		usb_free_urb(urb);
+		goto drop;
+	}
+	usb_fill_bulk_urb(urb, pipe->udev, pipe->out, skb->data, skb->len,
+			  xmm626x_raw_tx_complete, skb);
+	urb->transfer_flags |= URB_ZERO_PACKET;
+	usb_anchor_urb(urb, &pipe->tx_anchor);
+	dev_hold(ndev);
+	atomic_inc(&mdm->raw_inflight);
+	ret = usb_submit_urb(urb, GFP_ATOMIC);
+	if (ret) {
+		usb_unanchor_urb(urb);
+		atomic_dec(&mdm->raw_inflight);
+		dev_put(ndev);
+	}
+	spin_unlock_irqrestore(&mdm->slock, flags);
+	usb_free_urb(urb);
+	if (ret)
+		goto drop;
+
+	if (atomic_read(&mdm->raw_inflight) >= XMM626X_RAW_TX_MAX)
+		xmm626x_links_update(mdm);
+	return NETDEV_TX_OK;
+
+drop:
+	DEV_STATS_INC(ndev, tx_dropped);
+	dev_kfree_skb_any(skb);
+	return NETDEV_TX_OK;
+}
+
+static int xmm626x_net_open(struct net_device *ndev)
+{
+	struct xmm626x_link *link = wwan_netdev_drvpriv(ndev);
+
+	netif_start_queue(ndev);
+	xmm626x_links_update(link->mdm);
+	return 0;
+}
+
+static int xmm626x_net_stop(struct net_device *ndev)
+{
+	netif_stop_queue(ndev);
+	return 0;
+}
+
+static const struct net_device_ops xmm626x_netdev_ops = {
+	.ndo_open = xmm626x_net_open,
+	.ndo_stop = xmm626x_net_stop,
+	.ndo_start_xmit = xmm626x_net_xmit,
+};
+
+static void xmm626x_net_setup(struct net_device *ndev)
+{
+	ndev->netdev_ops = &xmm626x_netdev_ops;
+	ndev->type = ARPHRD_NONE;
+	ndev->flags = IFF_POINTOPOINT | IFF_NOARP;
+	ndev->hard_header_len = 0;
+	ndev->addr_len = 0;
+	ndev->needed_headroom = SIPC4_RAW_HEADROOM;
+	ndev->needed_tailroom = SIPC4_RAW_TAILROOM;
+	ndev->mtu = ETH_DATA_LEN;
+	ndev->min_mtu = ETH_MIN_MTU;
+	ndev->max_mtu = ETH_DATA_LEN;
+	ndev->tx_queue_len = 1000;
+	ndev->needs_free_netdev = true;
+}
+
+static int xmm626x_net_newlink(void *ctxt, struct net_device *ndev, u32 cid,
+			       struct netlink_ext_ack *extack)
+{
+	struct xmm626x_link *link = wwan_netdev_drvpriv(ndev);
+	struct xmm626x *mdm = ctxt;
+	unsigned long flags;
+	int ch, ret;
+
+	ch = sipc4_pdp_channel(cid);
+	if (ch < 0) {
+		NL_SET_ERR_MSG(extack, "link ID must be a PDP context ID, 1 to 3");
+		return -EINVAL;
+	}
+	if (rtnl_dereference(mdm->link[cid]))
+		return -EBUSY;
+
+	link->mdm = mdm;
+	link->cid = cid;
+	link->channel = ch;
+
+	ret = register_netdevice(ndev);
+	if (ret)
+		return ret;
+	rcu_assign_pointer(mdm->link[cid], ndev);
+
+	/* the RAW pipe changes its carrier under the same lock */
+	spin_lock_irqsave(&mdm->slock, flags);
+	if (mdm->pipe[XMM626X_IDX_RAW])
+		netif_carrier_on(ndev);
+	else
+		netif_carrier_off(ndev);
+	spin_unlock_irqrestore(&mdm->slock, flags);
+	return 0;
+}
+
+static void xmm626x_net_dellink(void *ctxt, struct net_device *ndev,
+				struct list_head *head)
+{
+	struct xmm626x_link *link = wwan_netdev_drvpriv(ndev);
+	struct xmm626x *mdm = ctxt;
+
+	RCU_INIT_POINTER(mdm->link[link->cid], NULL);
+	unregister_netdevice_queue(ndev, head);
+}
+
+static const struct wwan_ops xmm626x_wwan_ops = {
+	.priv_size = sizeof(struct xmm626x_link),
+	.setup = xmm626x_net_setup,
+	.newlink = xmm626x_net_newlink,
+	.dellink = xmm626x_net_dellink,
+};
+
 static void xmm626x_rx_complete(struct urb *urb)
 {
 	struct xmm626x_pipe *pipe = urb->context;
@@ -525,8 +869,11 @@ static void xmm626x_rx_complete(struct urb *urb)
 	}
 
 	spin_lock_irqsave(&pipe->rx_lock, flags);
-	sipc4_rx_feed(&pipe->rx, urb->transfer_buffer, urb->actual_length,
-		      GFP_ATOMIC);
+	if (pipe->idx == XMM626X_IDX_CMD)
+		xmm626x_cmd_rx(pipe, urb->transfer_buffer, urb->actual_length);
+	else
+		sipc4_rx_feed(&pipe->rx, urb->transfer_buffer,
+			      urb->actual_length, GFP_ATOMIC);
 	spin_unlock_irqrestore(&pipe->rx_lock, flags);
 
 resubmit:
@@ -549,7 +896,7 @@ static int xmm626x_port_start(struct wwan_port *port)
 	int actual, ret;
 	u8 *buf;
 
-	if (pipe->ch != SIPC4_CH_FMT)
+	if (pipe->idx != XMM626X_IDX_FMT)
 		return 0;
 	if (READ_ONCE(pipe->gone))
 		return -ENODEV;
@@ -704,15 +1051,24 @@ static int xmm626x_find_data(struct usb_interface *intf,
 	return 0;
 }
 
-static struct xmm626x *xmm626x_get_booting(void)
+/*
+ * @online_ok: the packet data pipes are not needed for the boot, so they
+ * may still be probed after the boot has seen FMT and RFS.
+ */
+static struct xmm626x *xmm626x_get_booting(bool online_ok)
 {
+	enum xmm626x_state state;
 	struct xmm626x *mdm;
 
 	spin_lock(&xmm626x_global_lock);
 	mdm = xmm626x_global;
 	spin_unlock(&xmm626x_global_lock);
+	if (!mdm)
+		return NULL;
 
-	if (mdm && xmm626x_get_state(mdm) == XMM626X_BOOTING)
+	state = xmm626x_get_state(mdm);
+	if (state == XMM626X_BOOTING ||
+	    (online_ok && state == XMM626X_ONLINE))
 		return mdm;
 	return NULL;
 }
@@ -783,24 +1139,52 @@ static int xmm626x_main_probe(struct usb_interface *intf, struct xmm626x *mdm)
 	bool ready;
 	int idx, ret;
 
-	if (nr == XMM626X_PIPE_FMT)
-		idx = 0;
-	else if (nr == XMM626X_PIPE_RFS)
-		idx = 1;
-	else
-		return -ENODEV;	/* RAW and CMD channels: not yet */
+	switch (nr) {
+	case XMM626X_PIPE_FMT:
+		idx = XMM626X_IDX_FMT;
+		break;
+	case XMM626X_PIPE_RFS:
+		idx = XMM626X_IDX_RFS;
+		break;
+	case XMM626X_PIPE_RAW:
+		idx = XMM626X_IDX_RAW;
+		break;
+	case XMM626X_PIPE_CMD:
+		idx = XMM626X_IDX_CMD;
+		break;
+	default:
+		return -ENODEV;
+	}
 
 	pipe = kzalloc(sizeof(*pipe), GFP_KERNEL);
 	if (!pipe)
 		return -ENOMEM;
 	pipe->mdm = mdm;
 	pipe->comm = intf;
-	pipe->ch = idx ? SIPC4_CH_RFS : SIPC4_CH_FMT;
+	pipe->idx = idx;
 	pipe->udev = usb_get_dev(udev);
 	spin_lock_init(&pipe->rx_lock);
 	init_usb_anchor(&pipe->tx_anchor);
 
-	ret = sipc4_rx_init(&pipe->rx, pipe->ch, xmm626x_deliver, pipe);
+	switch (idx) {
+	case XMM626X_IDX_FMT:
+		pipe->ch = SIPC4_CH_FMT;
+		ret = sipc4_rx_init(&pipe->rx, pipe->ch, xmm626x_deliver, pipe);
+		break;
+	case XMM626X_IDX_RFS:
+		pipe->ch = SIPC4_CH_RFS;
+		ret = sipc4_rx_init(&pipe->rx, pipe->ch, xmm626x_deliver, pipe);
+		break;
+	case XMM626X_IDX_RAW:
+		pipe->ch = SIPC4_CH_RAW;
+		ret = sipc4_rx_init(&pipe->rx, pipe->ch, xmm626x_raw_deliver,
+				    pipe);
+		break;
+	default:
+		/* the CMD pipe carries no SIPC frames */
+		ret = 0;
+		break;
+	}
 	if (ret)
 		goto err_free;
 	ret = xmm626x_find_data(intf, &pipe->data, &pipe->in, &pipe->out);
@@ -815,12 +1199,17 @@ static int xmm626x_main_probe(struct usb_interface *intf, struct xmm626x *mdm)
 	/* No link power management yet: keep the HSIC link awake. */
 	usb_disable_autosuspend(udev);
 
-	pipe->port = wwan_create_port(mdm->dev,
-				      idx ? WWAN_PORT_SIPC_RFS : WWAN_PORT_SIPC,
-				      &xmm626x_port_ops, NULL, pipe);
-	if (IS_ERR(pipe->port)) {
-		ret = PTR_ERR(pipe->port);
-		goto err_release;
+	if (idx == XMM626X_IDX_FMT || idx == XMM626X_IDX_RFS) {
+		pipe->port = wwan_create_port(mdm->dev,
+					      idx == XMM626X_IDX_RFS ?
+					      WWAN_PORT_SIPC_RFS :
+					      WWAN_PORT_SIPC,
+					      &xmm626x_port_ops, NULL, pipe);
+		if (IS_ERR(pipe->port)) {
+			ret = PTR_ERR(pipe->port);
+			pipe->port = NULL;
+			goto err_release;
+		}
 	}
 
 	ret = xmm626x_pipe_start(pipe);
@@ -828,16 +1217,25 @@ static int xmm626x_main_probe(struct usb_interface *intf, struct xmm626x *mdm)
 		goto err_port;
 
 	spin_lock_irqsave(&mdm->slock, flags);
+	if (idx == XMM626X_IDX_RAW) {
+		mdm->raw_suspended = false;
+		atomic_set(&mdm->raw_inflight, 0);
+	}
 	mdm->pipe[idx] = pipe;
-	ready = mdm->pipe[0] && mdm->pipe[1];
+	if (idx == XMM626X_IDX_RAW)
+		xmm626x_links_carrier(mdm, true);
+	ready = mdm->pipe[XMM626X_IDX_FMT] && mdm->pipe[XMM626X_IDX_RFS];
 	spin_unlock_irqrestore(&mdm->slock, flags);
-	if (ready)
+	if (idx == XMM626X_IDX_RAW)
+		xmm626x_links_update(mdm);
+	if (ready && idx <= XMM626X_IDX_RFS)
 		complete(&mdm->main_ready);
 	return 0;
 
 err_port:
 	xmm626x_pipe_stop(pipe);
-	wwan_remove_port(pipe->port);
+	if (pipe->port)
+		wwan_remove_port(pipe->port);
 err_release:
 	usb_set_intfdata(intf, NULL);
 	usb_set_intfdata(pipe->data, NULL);
@@ -850,7 +1248,10 @@ err_free:
 static int xmm626x_usb_probe(struct usb_interface *intf,
 			     const struct usb_device_id *id)
 {
-	struct xmm626x *mdm = xmm626x_get_booting();
+	unsigned int nr = intf->cur_altsetting->desc.bInterfaceNumber / 2;
+	bool data_pipe = id->driver_info &&
+			 (nr == XMM626X_PIPE_RAW || nr == XMM626X_PIPE_CMD);
+	struct xmm626x *mdm = xmm626x_get_booting(data_pipe);
 
 	/* Only a modem that this driver has just powered up is accepted. */
 	if (!mdm)
@@ -894,22 +1295,25 @@ static void xmm626x_usb_disconnect(struct usb_interface *intf)
 		kref_put(&rom->ref, xmm626x_rom_release);
 		return;
 	}
-	for (idx = 0; idx < 2; idx++) {
+	for (idx = 0; idx < XMM626X_NR_PIPES; idx++) {
 		pipe = mdm->pipe[idx];
 		if (pipe && (pipe->comm == intf || pipe->data == intf)) {
 			mdm->pipe[idx] = NULL;
+			if (idx == XMM626X_IDX_RAW)
+				xmm626x_links_carrier(mdm, false);
 			was_online = mdm->state == XMM626X_ONLINE;
 			break;
 		}
 	}
 	spin_unlock_irqrestore(&mdm->slock, flags);
-	if (idx == 2)
+	if (idx == XMM626X_NR_PIPES)
 		return;
 
 	usb_set_intfdata(pipe->comm, NULL);
 	usb_set_intfdata(pipe->data, NULL);
 	xmm626x_pipe_stop(pipe);
-	wwan_remove_port(pipe->port);
+	if (pipe->port)
+		wwan_remove_port(pipe->port);
 	if (intf == pipe->comm)
 		usb_driver_release_interface(&xmm626x_usb_driver, pipe->data);
 	else
@@ -1203,12 +1607,24 @@ static int xmm626x_probe(struct platform_device *pdev)
 	xmm626x_global = mdm;
 	spin_unlock(&xmm626x_global_lock);
 
+	/* packet data links, created by user space per PDP context */
+	ret = wwan_register_ops(dev, &xmm626x_wwan_ops, mdm,
+				WWAN_NO_DEFAULT_LINK);
+	if (ret) {
+		spin_lock(&xmm626x_global_lock);
+		xmm626x_global = NULL;
+		spin_unlock(&xmm626x_global_lock);
+		return ret;
+	}
+
 	return 0;
 }
 
 static void xmm626x_remove(struct platform_device *pdev)
 {
 	struct xmm626x *mdm = platform_get_drvdata(pdev);
+
+	wwan_unregister_ops(&pdev->dev);
 
 	mutex_lock(&mdm->lock);
 	xmm626x_power_off(mdm);
