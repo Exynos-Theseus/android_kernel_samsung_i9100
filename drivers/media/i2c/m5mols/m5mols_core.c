@@ -716,6 +716,8 @@ static const struct v4l2_subdev_pad_ops m5mols_pad_ops = {
  * m5mols_do_scenemode() handles all parameters for which there is yet no
  * individual control. It should be replaced at some point by setting each
  * control individually, in required register set up order.
+ *
+ * Context: the caller holds info->lock, which also protects the controls.
  */
 int m5mols_restore_controls(struct m5mols_info *info)
 {
@@ -728,7 +730,7 @@ int m5mols_restore_controls(struct m5mols_info *info)
 	if (ret)
 		return ret;
 
-	ret = v4l2_ctrl_handler_setup(&info->handle);
+	ret = __v4l2_ctrl_handler_setup(&info->handle);
 	info->ctrl_sync = !ret;
 
 	return ret;

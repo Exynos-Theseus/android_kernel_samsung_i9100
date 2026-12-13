@@ -137,7 +137,7 @@ int m5mols_do_scenemode(struct m5mols_info *info, u8 mode)
 	if (mode > REG_SCENE_CANDLE)
 		return -EINVAL;
 
-	ret = v4l2_ctrl_s_ctrl(info->lock_3a, 0);
+	ret = __v4l2_ctrl_s_ctrl(info->lock_3a, 0);
 	if (!ret)
 		ret = m5mols_write(sd, AE_EV_PRESET_MONITOR, mode);
 	if (!ret)
@@ -684,6 +684,11 @@ int m5mols_init_controls(struct v4l2_subdev *sd)
 
 	zoom_step = is_manufacturer(info, REG_SAMSUNG_OPTICS) ? 31 : 1;
 	v4l2_ctrl_handler_init(&info->handle, 27);
+	/*
+	 * The control handlers switch the ISP mode and run the auto focus,
+	 * so they have to be serialized with streaming and power changes.
+	 */
+	info->handle.lock = &info->lock;
 
 	info->auto_wb = v4l2_ctrl_new_std_menu(&info->handle,
 			&m5mols_ctrl_ops, V4L2_CID_AUTO_N_PRESET_WHITE_BALANCE,
