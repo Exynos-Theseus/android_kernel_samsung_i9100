@@ -221,6 +221,19 @@ static int exynos4210_power_off(struct samsung_usb2_phy_instance *inst)
 	return 0;
 }
 
+/*
+ * Power cycle one HSIC port: its PHY and its host link are put in reset
+ * and taken out again, which makes the root port see a disconnect and a
+ * new connection. The other ports and the EHCI controller keep running.
+ */
+static int exynos4210_hsic_reset(struct samsung_usb2_phy_instance *inst)
+{
+	exynos4210_phy_pwr(inst, 0);
+	exynos4210_phy_pwr(inst, 1);
+
+	return 0;
+}
+
 
 static const struct samsung_usb2_common_phy exynos4210_phys[] = {
 	{
@@ -240,12 +253,14 @@ static const struct samsung_usb2_common_phy exynos4210_phys[] = {
 		.id		= EXYNOS4210_HSIC0,
 		.power_on	= exynos4210_power_on,
 		.power_off	= exynos4210_power_off,
+		.reset		= exynos4210_hsic_reset,
 	},
 	{
 		.label		= "hsic1",
 		.id		= EXYNOS4210_HSIC1,
 		.power_on	= exynos4210_power_on,
 		.power_off	= exynos4210_power_off,
+		.reset		= exynos4210_hsic_reset,
 	},
 };
 

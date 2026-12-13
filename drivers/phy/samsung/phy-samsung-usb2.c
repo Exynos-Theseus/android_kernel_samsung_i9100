@@ -80,9 +80,35 @@ static int samsung_usb2_phy_power_off(struct phy *phy)
 	return ret;
 }
 
+static int samsung_usb2_phy_reset(struct phy *phy)
+{
+	struct samsung_usb2_phy_instance *inst = phy_get_drvdata(phy);
+	struct samsung_usb2_phy_driver *drv = inst->drv;
+	int ret;
+
+	/* The PHY core holds phy->mutex; a PHY that is off has nothing to reset. */
+	if (!phy->power_count)
+		return 0;
+
+	dev_dbg(drv->dev, "Request to reset \"%s\" usb phy\n",
+		inst->cfg->label);
+	spin_lock(&drv->lock);
+	ret = inst->cfg->reset(inst);
+	spin_unlock(&drv->lock);
+
+	return ret;
+}
+
 static const struct phy_ops samsung_usb2_phy_ops = {
 	.power_on	= samsung_usb2_phy_power_on,
 	.power_off	= samsung_usb2_phy_power_off,
+	.owner		= THIS_MODULE,
+};
+
+static const struct phy_ops samsung_usb2_phy_reset_ops = {
+	.power_on	= samsung_usb2_phy_power_on,
+	.power_off	= samsung_usb2_phy_power_off,
+	.reset		= samsung_usb2_phy_reset,
 	.owner		= THIS_MODULE,
 };
 
@@ -222,7 +248,9 @@ static int samsung_usb2_phy_probe(struct platform_device *pdev)
 		struct samsung_usb2_phy_instance *p = &drv->instances[i];
 
 		dev_dbg(dev, "Creating phy \"%s\"\n", label);
-		p->phy = devm_phy_create(dev, NULL, &samsung_usb2_phy_ops);
+		p->phy = devm_phy_create(dev, NULL, drv->cfg->phys[i].reset ?
+					 &samsung_usb2_phy_reset_ops :
+					 &samsung_usb2_phy_ops);
 		if (IS_ERR(p->phy)) {
 			dev_err(drv->dev, "Failed to create usb2_phy \"%s\"\n",
 				label);

@@ -49,6 +49,7 @@ struct samsung_usb2_phy_driver {
 struct samsung_usb2_common_phy {
 	int (*power_on)(struct samsung_usb2_phy_instance *);
 	int (*power_off)(struct samsung_usb2_phy_instance *);
+	int (*reset)(struct samsung_usb2_phy_instance *inst);
 	unsigned int id;
 	char *label;
 };
