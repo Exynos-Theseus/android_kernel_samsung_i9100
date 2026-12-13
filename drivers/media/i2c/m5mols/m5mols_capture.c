@@ -103,6 +103,21 @@ static int m5mols_capture_info(struct m5mols_info *info)
 	return ret;
 }
 
+/*
+ * Reading the interrupt factor register clears the pending interrupts.
+ * Drop the record of an interrupt that was raised before as well.
+ */
+static int m5mols_clear_interrupts(struct m5mols_info *info)
+{
+	u8 dummy;
+	int ret;
+
+	ret = m5mols_read_u8(&info->sd, SYSTEM_INT_FACTOR, &dummy);
+	atomic_set(&info->irq_done, 0);
+
+	return ret;
+}
+
 int m5mols_start_capture(struct m5mols_info *info)
 {
 	unsigned int framesize = info->cap.buf_size - M5MOLS_JPEG_TAGS_SIZE;
@@ -117,6 +132,13 @@ int m5mols_start_capture(struct m5mols_info *info)
 	ret = m5mols_set_mode(info, REG_MONITOR);
 	if (!ret)
 		ret = m5mols_restore_controls(info);
+	/*
+	 * Restoring the scene mode switches to the capture mode and back,
+	 * which can capture a frame and raise the capture interrupt. Discard
+	 * it, so that the wait below waits for the frame captured here.
+	 */
+	if (!ret)
+		ret = m5mols_clear_interrupts(info);
 	if (!ret)
 		ret = m5mols_write(sd, CAPP_YUVOUT_MAIN, REG_JPEG);
 	if (!ret)
