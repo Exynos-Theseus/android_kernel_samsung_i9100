@@ -286,7 +286,11 @@ static ssize_t gadget_dev_desc_UDC_store(struct config_item *item,
 
 	mutex_lock(&gi->lock);
 
-	if (!strlen(name)) {
+	/*
+	 * Android's init unbinds a gadget by writing "none", as the Android
+	 * common kernel accepts; treat it as the empty string.
+	 */
+	if (!strlen(name) || !strcmp(name, "none")) {
 		ret = unregister_gadget(gi);
 		if (ret)
 			goto err;
