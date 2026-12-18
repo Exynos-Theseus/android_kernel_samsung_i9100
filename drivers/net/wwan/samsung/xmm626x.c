@@ -1026,6 +1026,22 @@ static void xmm626x_pipe_stop(struct xmm626x_pipe *pipe)
 	usb_kill_anchored_urbs(&pipe->tx_anchor);
 }
 
+/*
+ * Stop a pipe and remove its port. The receive URBs go first, so nothing
+ * hands data to a removed port. A write that passed the "gone" check
+ * before xmm626x_pipe_stop() may still anchor and submit its URB after
+ * the kill there; removing the port waits for that write (the WWAN core
+ * holds ops_lock around .tx) and refuses new ones, so the second kill
+ * catches every write URB before the pipe and its anchor are freed.
+ */
+static void xmm626x_pipe_teardown(struct xmm626x_pipe *pipe)
+{
+	xmm626x_pipe_stop(pipe);
+	if (pipe->port)
+		wwan_remove_port(pipe->port);
+	usb_kill_anchored_urbs(&pipe->tx_anchor);
+}
+
 /* ---- USB driver ---- */
 
 static int xmm626x_find_data(struct usb_interface *intf,
@@ -1244,9 +1260,7 @@ static int xmm626x_main_probe(struct usb_interface *intf, struct xmm626x *mdm)
 	return 0;
 
 err_port:
-	xmm626x_pipe_stop(pipe);
-	if (pipe->port)
-		wwan_remove_port(pipe->port);
+	xmm626x_pipe_teardown(pipe);
 err_release:
 	usb_set_intfdata(intf, NULL);
 	usb_set_intfdata(pipe->data, NULL);
@@ -1322,9 +1336,7 @@ static void xmm626x_usb_disconnect(struct usb_interface *intf)
 
 	usb_set_intfdata(pipe->comm, NULL);
 	usb_set_intfdata(pipe->data, NULL);
-	xmm626x_pipe_stop(pipe);
-	if (pipe->port)
-		wwan_remove_port(pipe->port);
+	xmm626x_pipe_teardown(pipe);
 	if (intf == pipe->comm)
 		usb_driver_release_interface(&xmm626x_usb_driver, pipe->data);
 	else
