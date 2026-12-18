@@ -516,24 +516,28 @@ static int mmc_blk_ioctl_copy_to_user(struct mmc_ioc_cmd __user *ic_ptr,
 }
 
 /*
- * Commands that may erase or otherwise rewrite the FTL of a no-erase card.
- * CMD32/33 (SD erase range), CMD35/36 (eMMC erase group range), CMD38 (erase,
- * trim, discard, secure variants), CMD6 SWITCH to SANITIZE_START, CMD56
- * (GEN_CMD) and CMD60-63 (reserved for the manufacturer, undocumented).
+ * The only commands user space may send to a no-erase card through
+ * MMC_IOC_CMD, MMC_IOC_MULTI_CMD or the RPMB device. All of them only read.
+ * Everything else is refused: the erase class (CMD32/33/35/36/38), CMD42
+ * (its force erase clears the whole user area), CMD6 (sanitize and any
+ * EXT_CSD change, including the irreversible boot and write-protect
+ * fields), the writes (CMD24/25/26/27, which would also reach boot0/boot1
+ * past their force_ro flag), CMD56 and the vendor commands.
+ *
+ * The opcode is a __u32 from user space and the hosts use only its low bits
+ * (SDHCI 8, dw_mmc 6), so it is compared whole: 0x126 is not CMD38 here and
+ * is refused like every other value that is not listed.
  */
-static bool theseus_ioctl_cmd_forbidden(const struct mmc_command *cmd)
+static bool theseus_ioctl_cmd_allowed(const struct mmc_command *cmd)
 {
 	switch (cmd->opcode) {
-	case SD_ERASE_WR_BLK_START:
-	case SD_ERASE_WR_BLK_END:
-	case MMC_ERASE_GROUP_START:
-	case MMC_ERASE_GROUP_END:
-	case MMC_ERASE:
-	case MMC_GEN_CMD:
-	case 60 ... 63:
+	case MMC_SEND_EXT_CSD:
+	case MMC_SEND_CSD:
+	case MMC_SEND_CID:
+	case MMC_SEND_STATUS:
+	case MMC_READ_SINGLE_BLOCK:
+	case MMC_READ_MULTIPLE_BLOCK:
 		return true;
-	case MMC_SWITCH:
-		return MMC_EXTRACT_INDEX_FROM_ARG(cmd->arg) == EXT_CSD_SANITIZE_START;
 	default:
 		return false;
 	}
@@ -582,11 +586,11 @@ static int __mmc_blk_ioctl_cmd(struct mmc_card *card, struct mmc_blk_data *md,
 
 	/*
 	 * MMC_IOC_CMD, MMC_IOC_MULTI_CMD and RPMB bypass the block layer
-	 * limits, so refuse erase-class, sanitize and manufacturer-specific
-	 * commands for a no-erase card here.
+	 * limits, so only the read commands above go through for a no-erase
+	 * card.
 	 */
 	if (mmc_card_theseus_no_erase(card) &&
-	    theseus_ioctl_cmd_forbidden(&cmd)) {
+	    !theseus_ioctl_cmd_allowed(&cmd)) {
 		pr_warn_ratelimited("%s: theseus: refusing ioctl CMD%u arg 0x%08x\n",
 				    mmc_hostname(card->host), cmd.opcode, cmd.arg);
 		return -EPERM;
