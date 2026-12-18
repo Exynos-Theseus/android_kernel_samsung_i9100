@@ -45,6 +45,7 @@
 #include <linux/netdevice.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/property.h>
 #include <linux/rcupdate.h>
 #include <linux/rtnetlink.h>
@@ -211,6 +212,16 @@ static void xmm626x_set_state(struct xmm626x *mdm, enum xmm626x_state state)
 	}
 	mdm->state = state;
 	spin_unlock_irqrestore(&mdm->slock, flags);
+
+	/*
+	 * There is no L3 handshake with the modem yet: a system suspend
+	 * would unbind the USB interfaces and drop it. Keep the system
+	 * awake while it boots or runs.
+	 */
+	if (state == XMM626X_BOOTING || state == XMM626X_ONLINE)
+		pm_stay_awake(mdm->dev);
+	else
+		pm_relax(mdm->dev);
 
 	snprintf(env, sizeof(env), "MODEM_STATE=%s",
 		 xmm626x_state_names[state]);
@@ -1617,6 +1628,8 @@ static int xmm626x_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	device_init_wakeup(dev, true);
+
 	return 0;
 }
 
@@ -1634,6 +1647,7 @@ static void xmm626x_remove(struct platform_device *pdev)
 	xmm626x_nv_wipe(mdm);
 	mutex_unlock(&mdm->lock);
 	put_device(mdm->host);
+	device_init_wakeup(&pdev->dev, false);
 
 	spin_lock(&xmm626x_global_lock);
 	xmm626x_global = NULL;
