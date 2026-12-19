@@ -277,6 +277,8 @@ static void s5p_mfc_dec_calc_dpb_size_v5(struct s5p_mfc_ctx *ctx)
 
 	ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN);
 	ctx->buf_height = ALIGN(ctx->img_height, S5P_FIMV_NV12MT_VALIGN);
+	ctx->stride[0] = ctx->buf_width;
+	ctx->stride[1] = ctx->buf_width;
 	mfc_debug(2,
 		"SEQ Done: Movie dimensions %dx%d, buffer dimensions: %dx%d\n",
 		ctx->img_width,	ctx->img_height, ctx->buf_width,
@@ -317,6 +319,8 @@ static void s5p_mfc_enc_calc_src_size_v5(struct s5p_mfc_ctx *ctx)
 {
 	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12M) {
 		ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN);
+		ctx->stride[0] = ctx->buf_width;
+		ctx->stride[1] = ctx->buf_width;
 
 		ctx->luma_size = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN)
 			* ALIGN(ctx->img_height, S5P_FIMV_NV12M_LVALIGN);
@@ -328,6 +332,8 @@ static void s5p_mfc_enc_calc_src_size_v5(struct s5p_mfc_ctx *ctx)
 			ALIGN(ctx->chroma_size, S5P_FIMV_NV12M_SALIGN);
 	} else if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_NV12MT) {
 		ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN);
+		ctx->stride[0] = ctx->buf_width;
+		ctx->stride[1] = ctx->buf_width;
 
 		ctx->luma_size = ALIGN(ctx->img_width, S5P_FIMV_NV12MT_HALIGN)
 			* ALIGN(ctx->img_height, S5P_FIMV_NV12MT_VALIGN);
