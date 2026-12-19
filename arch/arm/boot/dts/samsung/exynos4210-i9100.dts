@@ -878,6 +878,17 @@
 	status = "okay";
 };
 
+&mfc {
+	/*
+	 * Nothing in the kernel sets the codec clock; it runs at whatever
+	 * the boot loader left. Ask for 200 MHz, the top of the MFC bus
+	 * operating points. The divider rounds down, so the clock can only
+	 * end up at or below that.
+	 */
+	assigned-clocks = <&clock CLK_SCLK_MFC>;
+	assigned-clock-rates = <200000000>;
+};
+
 &pinctrl_0 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&sleep0>;
