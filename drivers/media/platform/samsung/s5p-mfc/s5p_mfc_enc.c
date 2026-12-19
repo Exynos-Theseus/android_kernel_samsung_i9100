@@ -1233,6 +1233,7 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 	struct s5p_mfc_buf *mb_entry;
 	unsigned long enc_y_addr = 0, enc_c_addr = 0, enc_c_1_addr = 0;
 	unsigned long mb_y_addr, mb_c_addr, mb_c_1_addr;
+	u64 enc_timestamp = 0;
 	int slice_type;
 	unsigned int strm_size;
 	bool src_ready;
@@ -1261,6 +1262,7 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 				mb_c_1_addr = 0;
 			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
 					== mb_c_1_addr) {
+				enc_timestamp = mb_entry->b->vb2_buf.timestamp;
 				list_del(&mb_entry->list);
 				ctx->src_queue_cnt--;
 				vb2_buffer_done(&mb_entry->b->vb2_buf,
@@ -1282,6 +1284,7 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 				mb_c_1_addr = 0;
 			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
 					== mb_c_1_addr) {
+				enc_timestamp = mb_entry->b->vb2_buf.timestamp;
 				list_del(&mb_entry->list);
 				ctx->ref_queue_cnt--;
 				vb2_buffer_done(&mb_entry->b->vb2_buf,
@@ -1319,6 +1322,13 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 			mb_entry->b->flags |= V4L2_BUF_FLAG_BFRAME;
 			break;
 		}
+		/*
+		 * The stream holds the frame whose source buffer the hardware
+		 * reported as encoded above. Give it the time stamp of that
+		 * buffer, as the queues promise with
+		 * V4L2_BUF_FLAG_TIMESTAMP_COPY.
+		 */
+		mb_entry->b->vb2_buf.timestamp = enc_timestamp;
 		vb2_set_plane_payload(&mb_entry->b->vb2_buf, 0, strm_size);
 		vb2_buffer_done(&mb_entry->b->vb2_buf, VB2_BUF_STATE_DONE);
 	}
