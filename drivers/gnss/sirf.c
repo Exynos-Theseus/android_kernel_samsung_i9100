@@ -43,6 +43,7 @@ struct sirf_data {
 	struct regulator *lna;
 	struct gpio_desc *on_off;
 	struct gpio_desc *wakeup;
+	struct gpio_desc *reset;
 	int irq;
 	bool active;
 
@@ -437,6 +438,13 @@ static int sirf_probe(struct serdev_device *serdev)
 		goto err_put_device;
 	}
 
+	/* Hold the receiver in reset until it is powered. */
+	data->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(data->reset)) {
+		ret = PTR_ERR(data->reset);
+		goto err_put_device;
+	}
+
 	data->on_off = devm_gpiod_get_optional(dev, "sirf,onoff",
 			GPIOD_OUT_LOW);
 	if (IS_ERR(data->on_off)) {
@@ -456,8 +464,13 @@ static int sirf_probe(struct serdev_device *serdev)
 		if (ret)
 			goto err_put_device;
 
+		gpiod_set_value_cansleep(data->reset, 0);
+
 		/* Wait for chip to boot into hibernate mode. */
 		msleep(SIRF_BOOT_DELAY);
+	} else {
+		/* Power is switched through vcc by runtime PM. */
+		gpiod_set_value_cansleep(data->reset, 0);
 	}
 
 	if (data->wakeup) {
@@ -525,6 +538,7 @@ err_free_irq:
 	if (data->wakeup)
 		free_irq(data->irq, data);
 err_disable_vcc:
+	gpiod_set_value_cansleep(data->reset, 1);
 	if (data->on_off)
 		regulator_disable(data->vcc);
 err_put_device:
@@ -546,6 +560,8 @@ static void sirf_remove(struct serdev_device *serdev)
 
 	if (data->wakeup)
 		free_irq(data->irq, data);
+
+	gpiod_set_value_cansleep(data->reset, 1);
 
 	if (data->on_off)
 		regulator_disable(data->vcc);
