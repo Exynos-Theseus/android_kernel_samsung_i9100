@@ -10,6 +10,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/dma-buf.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -1207,12 +1208,11 @@ static int enc_pre_frame_start(struct s5p_mfc_ctx *ctx)
 	unsigned int dst_size;
 
 	src_mb = list_entry(ctx->src_queue.next, struct s5p_mfc_buf, list);
-	src_y_addr = vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 0);
-	src_c_addr = vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 1);
+	src_y_addr = s5p_mfc_enc_src_addr(&src_mb->b->vb2_buf, 0);
+	src_c_addr = s5p_mfc_enc_src_addr(&src_mb->b->vb2_buf, 1);
 	if (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M || ctx->src_fmt->fourcc ==
 			V4L2_PIX_FMT_YVU420M)
-		src_c_1_addr =
-			vb2_dma_contig_plane_dma_addr(&src_mb->b->vb2_buf, 2);
+		src_c_1_addr = s5p_mfc_enc_src_addr(&src_mb->b->vb2_buf, 2);
 	else
 		src_c_1_addr = 0;
 	s5p_mfc_hw_call(dev->mfc_ops, set_enc_frame_buffer, ctx,
@@ -1248,16 +1248,13 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 		s5p_mfc_hw_call(dev->mfc_ops, get_enc_frame_buffer, ctx,
 				&enc_y_addr, &enc_c_addr, &enc_c_1_addr);
 		list_for_each_entry(mb_entry, &ctx->src_queue, list) {
-			mb_y_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 0);
-			mb_c_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 1);
+			mb_y_addr = s5p_mfc_enc_src_addr(&mb_entry->b->vb2_buf, 0);
+			mb_c_addr = s5p_mfc_enc_src_addr(&mb_entry->b->vb2_buf, 1);
 			if (ctx->src_fmt->fourcc ==
 					V4L2_PIX_FMT_YUV420M ||
 					ctx->src_fmt->fourcc ==
 					V4L2_PIX_FMT_YVU420M)
-				mb_c_1_addr = vb2_dma_contig_plane_dma_addr
-					(&mb_entry->b->vb2_buf, 2);
+				mb_c_1_addr = s5p_mfc_enc_src_addr(&mb_entry->b->vb2_buf, 2);
 			else
 				mb_c_1_addr = 0;
 			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
@@ -1271,15 +1268,12 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 			}
 		}
 		list_for_each_entry(mb_entry, &ctx->ref_queue, list) {
-			mb_y_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 0);
-			mb_c_addr = vb2_dma_contig_plane_dma_addr(
-					&mb_entry->b->vb2_buf, 1);
+			mb_y_addr = s5p_mfc_enc_src_addr(&mb_entry->b->vb2_buf, 0);
+			mb_c_addr = s5p_mfc_enc_src_addr(&mb_entry->b->vb2_buf, 1);
 			if (ctx->src_fmt->fourcc ==
 					V4L2_PIX_FMT_YUV420M ||
 					ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M)
-				mb_c_1_addr = vb2_dma_contig_plane_dma_addr(&
-						mb_entry->b->vb2_buf, 2);
+				mb_c_1_addr = s5p_mfc_enc_src_addr(&mb_entry->b->vb2_buf, 2);
 			else
 				mb_c_1_addr = 0;
 			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
@@ -2534,6 +2528,36 @@ static int s5p_mfc_buf_init(struct vb2_buffer *vb)
 	return 0;
 }
 
+/*
+ * The hardware reads @size bytes of a source plane from its data_offset on.
+ * Make sure they lie inside the buffer, and that MFC v5, which takes the
+ * address in units of 2 KiB, can reach the plane exactly.
+ */
+static int s5p_mfc_enc_check_src_plane(struct s5p_mfc_ctx *ctx,
+				       struct vb2_buffer *vb,
+				       unsigned int plane, unsigned int size)
+{
+	unsigned long length = vb2_plane_size(vb, plane);
+	unsigned int offset = vb->planes[plane].data_offset;
+
+	if (vb->memory == VB2_MEMORY_DMABUF && vb->planes[plane].dbuf)
+		length = min_t(unsigned long, length,
+			       vb->planes[plane].dbuf->size);
+	if (offset > length || length - offset < size) {
+		mfc_err("plane %u is too small for output (%lu, offset %u, need %u)\n",
+			plane, length, offset, size);
+		return -EINVAL;
+	}
+	if (!IS_MFCV6_PLUS(ctx->dev) &&
+	    !IS_ALIGNED(s5p_mfc_enc_src_addr(vb, plane),
+			1 << MFC_OFFSET_SHIFT)) {
+		mfc_err("plane %u is not aligned to %u bytes (offset %u)\n",
+			plane, 1 << MFC_OFFSET_SHIFT, offset);
+		return -EINVAL;
+	}
+	return 0;
+}
+
 static int s5p_mfc_buf_prepare(struct vb2_buffer *vb)
 {
 	struct vb2_queue *vq = vb->vb2_queue;
@@ -2558,17 +2582,16 @@ static int s5p_mfc_buf_prepare(struct vb2_buffer *vb)
 			vb2_plane_size(vb, 0), ctx->luma_size);
 		mfc_debug(2, "plane size: %ld, chroma size: %d\n",
 			vb2_plane_size(vb, 1), ctx->chroma_size);
-		if (vb2_plane_size(vb, 0) < ctx->luma_size ||
-		    vb2_plane_size(vb, 1) < ctx->chroma_size) {
-			mfc_err("plane size is too small for output\n");
-			return -EINVAL;
-		}
-		if ((ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
-		     ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M) &&
-		    (vb2_plane_size(vb, 2) < ctx->chroma_size_1)) {
-			mfc_err("plane size is too small for output\n");
-			return -EINVAL;
-		}
+		ret = s5p_mfc_enc_check_src_plane(ctx, vb, 0, ctx->luma_size);
+		if (!ret)
+			ret = s5p_mfc_enc_check_src_plane(ctx, vb, 1,
+							  ctx->chroma_size);
+		if (!ret && (ctx->src_fmt->fourcc == V4L2_PIX_FMT_YUV420M ||
+			     ctx->src_fmt->fourcc == V4L2_PIX_FMT_YVU420M))
+			ret = s5p_mfc_enc_check_src_plane(ctx, vb, 2,
+							  ctx->chroma_size_1);
+		if (ret)
+			return ret;
 	} else {
 		mfc_err("invalid queue type: %d\n", vq->type);
 		return -EINVAL;

@@ -806,4 +806,15 @@ void s5p_mfc_cleanup_queue(struct list_head *lh, struct vb2_queue *vq);
 
 #define MFC_V10PLUS_BITS	(MFC_V10_BIT | MFC_V12_BIT)
 
+/*
+ * Bus address of a raw picture plane of an encoder source buffer.  An imported
+ * DMABUF may hold several planes, each at its own offset (data_offset).
+ */
+static inline dma_addr_t s5p_mfc_enc_src_addr(struct vb2_buffer *vb,
+					      unsigned int plane)
+{
+	return vb2_dma_contig_plane_dma_addr(vb, plane) +
+	       vb->planes[plane].data_offset;
+}
+
 #endif /* S5P_MFC_COMMON_H_ */
