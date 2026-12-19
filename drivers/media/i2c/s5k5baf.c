@@ -1007,7 +1007,6 @@ static void s5k5baf_hw_init(struct s5k5baf *state)
 static void s5k5baf_initialize_data(struct s5k5baf *state)
 {
 	state->pixfmt = 0;
-	state->req_fiv = 10000 / 15;
 	state->fiv = state->req_fiv;
 	state->valid_auto_alg = 0;
 }
@@ -1947,6 +1946,7 @@ static int s5k5baf_probe(struct i2c_client *c)
 		return -ENOMEM;
 
 	mutex_init(&state->lock);
+	state->req_fiv = 10000 / 15;
 	state->crop_sink = s5k5baf_cis_rect;
 	state->compose = s5k5baf_cis_rect;
 	state->crop_source = s5k5baf_cis_rect;
