@@ -571,6 +571,7 @@ static void sirf_remove(struct serdev_device *serdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id sirf_of_match[] = {
+	{ .compatible = "csr,gsd4t" },
 	{ .compatible = "fastrax,uc430" },
 	{ .compatible = "linx,r4" },
 	{ .compatible = "wi2wi,w2sg0004" },
