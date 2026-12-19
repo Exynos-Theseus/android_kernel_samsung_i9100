@@ -125,11 +125,16 @@ int m5mols_start_capture(struct m5mols_info *info)
 	int ret;
 
 	/*
-	 * Synchronize the controls, set the capture frame resolution and color
-	 * format. The frame capture is initiated during switching from Monitor
-	 * to Capture mode.
+	 * Leave the HD movie mode (a PARAMETER mode setting) for the still
+	 * capture. Synchronize the controls, set the capture frame resolution
+	 * and color format. The frame capture is initiated during switching
+	 * from Monitor to Capture mode.
 	 */
-	ret = m5mols_set_mode(info, REG_MONITOR);
+	ret = m5mols_set_mode(info, REG_PARAMETER);
+	if (!ret)
+		ret = m5mols_write(sd, PARM_HDMOVIE, REG_HDMOVIE_OFF);
+	if (!ret)
+		ret = m5mols_set_mode(info, REG_MONITOR);
 	if (!ret)
 		ret = m5mols_restore_controls(info);
 	/*

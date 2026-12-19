@@ -741,7 +741,8 @@ int m5mols_restore_controls(struct m5mols_info *info)
  * @info: M-5MOLS driver data structure
  *
  * Before applying the controls setup the resolution and frame rate
- * in PARAMETER mode, and then switch over to MONITOR mode.
+ * in PARAMETER mode, and then switch over to MONITOR mode. The monitor
+ * stream is what gets recorded, so it runs in HD movie mode.
  */
 static int m5mols_start_monitor(struct m5mols_info *info)
 {
@@ -753,6 +754,8 @@ static int m5mols_start_monitor(struct m5mols_info *info)
 		ret = m5mols_write(sd, PARM_MON_SIZE, info->resolution);
 	if (!ret)
 		ret = m5mols_write(sd, PARM_MON_FPS, REG_FPS_30);
+	if (!ret)
+		ret = m5mols_write(sd, PARM_HDMOVIE, REG_HDMOVIE_ON);
 	if (!ret)
 		ret = m5mols_set_mode(info, REG_MONITOR);
 	if (!ret)

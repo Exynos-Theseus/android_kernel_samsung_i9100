@@ -105,6 +105,14 @@
 #define PARM_INTERFACE		I2C_REG(CAT_PARAM, 0x00, 1)
 #define REG_INTERFACE_MIPI	0x02
 
+/*
+ * HD movie mode: the vendor driver sets it for the camcorder and clears it
+ * for the still camera, in PARAMETER mode.
+ */
+#define PARM_HDMOVIE		I2C_REG(CAT_PARAM, 0x32, 1)
+#define REG_HDMOVIE_OFF		0x00
+#define REG_HDMOVIE_ON		0x01
+
 /* Image effects */
 #define PARM_EFFECT		I2C_REG(CAT_PARAM, 0x0b, 1)
 #define REG_EFFECT_OFF		0x00
