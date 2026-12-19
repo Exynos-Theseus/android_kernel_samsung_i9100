@@ -163,6 +163,8 @@ module_param(debug, int, 0644);
 #define REG_P_MIN_FR_TIME(n)		PREG(n, 0x0256)
 #define  S5K5BAF_MIN_FR_TIME		333  /* x100 us */
 #define  S5K5BAF_MAX_FR_TIME		6500 /* x100 us */
+/* Frame periods below this (faster than 15 fps) may use binning */
+#define  S5K5BAF_NOBIN_MIN_FR_TIME	666  /* x100 us */
 /* The below 5 registers are for "device correction" values */
 #define REG_P_SATURATION(n)		PREG(n, 0x0258)
 #define REG_P_SHARP_BLUR(n)		PREG(n, 0x025a)
@@ -775,8 +777,27 @@ static u16 s5k5baf_get_cfg_error(struct s5k5baf *state)
 	return err;
 }
 
+/*
+ * Binning halves the pixel array readout in both directions. The vendor
+ * driver asks for it (best frame rate) only in its fixed 25 fps recording
+ * setup and leaves the choice to the firmware at 15 fps and below. Do the
+ * same, and only when the image is scaled down by at least two anyway, so
+ * binning costs no resolution.
+ */
+static u16 s5k5baf_fr_rate_q_type(struct s5k5baf *state)
+{
+	if (state->req_fiv < S5K5BAF_NOBIN_MIN_FR_TIME &&
+	    2 * state->compose.width <= state->crop_sink.width &&
+	    2 * state->compose.height <= state->crop_sink.height)
+		return FR_RATE_Q_BEST_FRRATE;
+
+	return FR_RATE_Q_DYNAMIC;
+}
+
 static void s5k5baf_hw_set_fiv(struct s5k5baf *state, u16 fiv)
 {
+	s5k5baf_write(state, REG_P_FR_RATE_Q_TYPE(0),
+		      s5k5baf_fr_rate_q_type(state));
 	s5k5baf_write(state, REG_P_MAX_FR_TIME(0), fiv);
 	s5k5baf_hw_sync_cfg(state);
 }
@@ -913,7 +934,7 @@ static void s5k5baf_hw_set_config(struct s5k5baf *state)
 			  r->width, r->height, reg_fmt,
 			  PCLK_MAX_FREQ >> 2, PCLK_MIN_FREQ >> 2,
 			  PVI_MASK_MIPI, CLK_MIPI_INDEX,
-			  FR_RATE_FIXED, FR_RATE_Q_DYNAMIC,
+			  FR_RATE_FIXED, s5k5baf_fr_rate_q_type(state),
 			  state->req_fiv, S5K5BAF_MIN_FR_TIME);
 	s5k5baf_hw_sync_cfg(state);
 	s5k5baf_hw_validate_cfg(state);
