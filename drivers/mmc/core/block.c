@@ -362,6 +362,17 @@ static ssize_t force_ro_store(struct device *dev, struct device_attribute *attr,
 		goto out;
 	}
 
+	/*
+	 * The boot partitions of a no-erase card hold the first boot loader
+	 * of the device and nothing needs to write them, so they cannot be
+	 * made writable.
+	 */
+	if (!set && (md->area_type & MMC_BLK_DATA_AREA_BOOT) &&
+	    mmc_card_theseus_no_erase(md->queue.card)) {
+		ret = -EPERM;
+		goto out;
+	}
+
 	set_disk_ro(dev_to_disk(dev), set || md->read_only);
 	ret = count;
 out:
