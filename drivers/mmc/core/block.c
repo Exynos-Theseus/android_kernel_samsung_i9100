@@ -596,6 +596,20 @@ static int __mmc_blk_ioctl_cmd(struct mmc_card *card, struct mmc_blk_data *md,
 		return -EPERM;
 	}
 
+	/*
+	 * Two more fields change what an allowed opcode does on the bus.
+	 * is_acmd sends CMD55 first, and the card then takes the opcode as an
+	 * application command, whose meaning on eMMC is up to the vendor.
+	 * write_flag makes the host send a data block, which no read takes.
+	 */
+	if (mmc_card_theseus_no_erase(card) &&
+	    (idata->ic.is_acmd || idata->ic.write_flag)) {
+		pr_warn_ratelimited("%s: theseus: refusing ioctl CMD%u with is_acmd %d write_flag %#x\n",
+				    mmc_hostname(card->host), cmd.opcode,
+				    idata->ic.is_acmd, idata->ic.write_flag);
+		return -EPERM;
+	}
+
 	if (idata->buf_bytes) {
 		data.sg = &sg;
 		data.sg_len = 1;
