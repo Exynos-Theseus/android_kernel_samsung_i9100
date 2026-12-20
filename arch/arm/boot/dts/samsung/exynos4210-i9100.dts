@@ -40,6 +40,19 @@
 		sbl-flag@40000000 {
 			reg = <0x40000000 0x1000>;
 		};
+
+		/*
+		 * Keep panic, oops and console logs across a warm reset so
+		 * crashes can be read from /sys/fs/pstore after the next boot.
+		 */
+		ramoops@5e000000 {
+			compatible = "ramoops";
+			reg = <0x5e000000 0x100000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x20000>;
+		};
 	};
 
 	aliases {
