@@ -10,6 +10,7 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/sched.h>
@@ -196,6 +197,7 @@ static void s5p_mfc_watchdog_worker(struct work_struct *work)
 		wake_up_ctx(ctx, S5P_MFC_R2H_CMD_ERR_RET, 0);
 	}
 	clear_bit(0, &dev->hw_lock);
+	atomic_set(&dev->iommu_fault_cnt, 0);
 	spin_unlock_irqrestore(&dev->irqlock, flags);
 
 	/* De-init MFC */
@@ -220,6 +222,50 @@ static void s5p_mfc_watchdog_worker(struct work_struct *work)
 unlock:
 	if (mutex_locked)
 		mutex_unlock(&dev->mfc_mutex);
+}
+
+/* IOMMU faults put up with between two resets of the hardware */
+#define MFC_IOMMU_FAULT_LIMIT	4
+
+/*
+ * The codec accessed an address that nothing is mapped at. The IOMMU driver
+ * panics unless the fault is handled, and all that can be done about it is to
+ * stop the codec: hold all of it in reset, the bus master included, so that
+ * it does not repeat the access once the IOMMU lets go of it, and have the
+ * watchdog fail the instances and start the hardware again. Only a codec that
+ * is running a command has its clock on and can be stopped this way. If the
+ * faults keep coming nevertheless, leave them to the IOMMU driver.
+ */
+static int s5p_mfc_iommu_fault(struct iommu_domain *domain, struct device *mdev,
+			       unsigned long iova, int flags, void *token)
+{
+	struct s5p_mfc_dev *dev = token;
+
+	if (!test_bit(0, &dev->hw_lock) ||
+	    atomic_inc_return(&dev->iommu_fault_cnt) > MFC_IOMMU_FAULT_LIMIT)
+		return -EIO;
+
+	dev_err(mdev, "%s access to the unmapped address %#lx, resetting\n",
+		flags & IOMMU_FAULT_WRITE ? "write" : "read", iova);
+	mfc_write(dev, 0, S5P_FIMV_SW_RESET);
+	schedule_work(&dev->watchdog_work);
+
+	return 0;
+}
+
+static void s5p_mfc_set_iommu_fault_handler(struct s5p_mfc_dev *dev,
+					    iommu_fault_handler_t handler)
+{
+	struct device *mdev = &dev->plat_dev->dev;
+	struct iommu_domain *domain;
+
+	/* Only the reset of MFC v5 is known to stop its bus master. */
+	if (IS_MFCV6_PLUS(dev) || !exynos_is_iommu_available(mdev))
+		return;
+
+	domain = iommu_get_domain_for_dev(mdev);
+	if (domain)
+		iommu_set_fault_handler(domain, handler, handler ? dev : NULL);
 }
 
 static void s5p_mfc_handle_frame_all_extracted(struct s5p_mfc_ctx *ctx)
@@ -1353,6 +1399,7 @@ static int s5p_mfc_probe(struct platform_device *pdev)
 	INIT_WORK(&dev->watchdog_work, s5p_mfc_watchdog_worker);
 	atomic_set(&dev->watchdog_cnt, 0);
 	timer_setup(&dev->watchdog_timer, s5p_mfc_watchdog, 0);
+	s5p_mfc_set_iommu_fault_handler(dev, s5p_mfc_iommu_fault);
 
 	ret = v4l2_device_register(&pdev->dev, &dev->v4l2_dev);
 	if (ret)
@@ -1432,6 +1479,7 @@ err_enc_alloc:
 err_dec_alloc:
 	v4l2_device_unregister(&dev->v4l2_dev);
 err_v4l2_dev_reg:
+	s5p_mfc_set_iommu_fault_handler(dev, NULL);
 	s5p_mfc_final_pm(dev);
 err_dma:
 	s5p_mfc_unconfigure_dma_memory(dev);
@@ -1465,6 +1513,7 @@ static void s5p_mfc_remove(struct platform_device *pdev)
 	}
 	mutex_unlock(&dev->mfc_mutex);
 
+	s5p_mfc_set_iommu_fault_handler(dev, NULL);
 	timer_shutdown_sync(&dev->watchdog_timer);
 	cancel_work_sync(&dev->watchdog_work);
 
