@@ -906,6 +906,31 @@
 			samsung,pin-con-pdn = <EXYNOS_PIN_PDN_OUT1>;
 			samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 		};
+
+		/* GPS UART RXD and TXD, as the vendor kernel leaves them */
+		gpa0-4-pin {
+			samsung,pins = "gpa0-4";
+			samsung,pin-con-pdn = <EXYNOS_PIN_PDN_INPUT>;
+			samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_DOWN>;
+		};
+
+		gpa0-5-pin {
+			samsung,pins = "gpa0-5";
+			samsung,pin-con-pdn = <EXYNOS_PIN_PDN_INPUT>;
+			samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_DOWN>;
+		};
+	};
+
+	/*
+	 * The GPS ON_OFF and nRST lines keep their level while the SoC
+	 * sleeps; the power-down default of the bank drives them low, which
+	 * would reset the receiver during system suspend.
+	 */
+	gps_gpios: gps-gpio-pins {
+		samsung,pins = "gpe0-3", "gpe0-4";
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-con-pdn = <EXYNOS_PIN_PDN_PREV>;
+		samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 	};
 };
 
@@ -1090,6 +1115,34 @@
 
 &serial_1 {
 	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_data>;
+
+	gnss {
+		/*
+		 * Disabled for now: with no enabled child the port stays a
+		 * plain tty (/dev/ttySAC1), which the tracker probe needs
+		 * before the driver learns about the boot loader.
+		 */
+		status = "disabled";
+
+		/*
+		 * SiRFstarIV GSD4t, a host-based tracker. Its RTS and CTS are
+		 * not connected (gpa0-6 and gpa0-7 are unused).
+		 */
+		compatible = "csr,gsd4t";
+		/* GPS_nRST */
+		reset-gpios = <&gpe0 4 GPIO_ACTIVE_LOW>;
+		/* GPS_PWR_EN, the ON_OFF pin */
+		sirf,onoff-gpios = <&gpe0 3 GPIO_ACTIVE_HIGH>;
+		/* VCC_1.8V_PDA (always on), the GPS supply on Trats */
+		vcc-supply = <&vpda_reg>;
+		/* According to /system/etc/sirfgps.conf */
+		current-speed = <460800>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&gps_gpios>;
+	};
 };
 
 &serial_2 {
