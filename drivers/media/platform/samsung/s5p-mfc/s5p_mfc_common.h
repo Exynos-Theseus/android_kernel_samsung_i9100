@@ -583,6 +583,8 @@ struct s5p_mfc_codec_ops {
  * @bank2:		handle to memory allocated for temporary buffers from
  *			memory bank 2
  * @capture_state:	state of the capture buffers queue
+ * @enc_last_pending:	the encoder finished the stream while no capture buffer
+ *			was queued, the next one queued ends the stream
  * @output_state:	state of the output buffers queue
  * @src_bufs:		information on allocated source buffers
  * @src_bufs_cnt:	number of allocated source buffers
@@ -674,6 +676,7 @@ struct s5p_mfc_ctx {
 	struct s5p_mfc_priv_buf bank2;
 
 	enum s5p_mfc_queue_state capture_state;
+	bool enc_last_pending;
 	enum s5p_mfc_queue_state output_state;
 
 	struct s5p_mfc_buf src_bufs[MFC_MAX_BUFFERS];
